@@ -8,12 +8,13 @@
     // =========================================================================
     // 1. CLOUD CONFIGURATION & MULTI-GROUP CONSTANTS (Loaded from group-config.js)
     // =========================================================================
+    const HAS_GROUP_CONFIG = (typeof window !== 'undefined' && window.__STOCKMS_GROUP_CONFIG__ && typeof window.__STOCKMS_GROUP_CONFIG__ === 'object');
     const EMPTY_GROUP_FALLBACK = {
-        groupId: 'default',
+        groupId: 'missing_config',
         groupName: 'ระบบควบคุมคลังสุรา',
         shortName: 'คลังสุรา',
-        storageNamespace: '',
-        hashPepper: 'stockms-default',
+        storageNamespace: '__missing_config__',
+        hashPepper: 'stockms-missing-config',
         defaultFactoryId: 'ms-ssd',
         expectedFactories: 5,
         archiveKeepMonths: 36,
@@ -21,7 +22,7 @@
         seedUsers: []
     };
 
-    const GROUP_CONFIG = (typeof window !== 'undefined' && window.__STOCKMS_GROUP_CONFIG__ && typeof window.__STOCKMS_GROUP_CONFIG__ === 'object')
+    const GROUP_CONFIG = HAS_GROUP_CONFIG
         ? window.__STOCKMS_GROUP_CONFIG__
         : EMPTY_GROUP_FALLBACK;
 
@@ -52,6 +53,18 @@
             .trim();
     }
 
+    function utf8ByteLength(str) {
+        const s = String(str || '');
+        try {
+            if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s).length;
+        } catch (e) { }
+        try {
+            return unescape(encodeURIComponent(s)).length;
+        } catch (e) {
+            return s.length * 3;
+        }
+    }
+
     function resolveCloudApiKey() {
         try {
             if (typeof window !== 'undefined' && window.__STOCKMS_CLOUD_API_KEY__) {
@@ -60,9 +73,6 @@
             if (typeof window !== 'undefined' && window.__STOCKMS_FIREBASE_API_KEY__) {
                 return String(window.__STOCKMS_FIREBASE_API_KEY__);
             }
-            const overrideKey = STORAGE_NS ? `stockms_${STORAGE_NS}cloud_api_key` : 'stockms_cloud_api_key';
-            const override = typeof localStorage !== 'undefined' ? localStorage.getItem(overrideKey) : null;
-            if (override) return override;
         } catch (e) { }
         const cloud = GROUP_CONFIG.cloud || {};
         if (typeof cloud.apiKey === 'string' && cloud.apiKey.trim()) {
@@ -70,7 +80,7 @@
         }
         const cipherBytes = Array.isArray(cloud.apiKeyCipherBytes) ? cloud.apiKeyCipherBytes : [];
         if (!cipherBytes.length) return '';
-        const xorKey = Number(cloud.xorKey) || 0x5A;
+        const xorKey = (cloud.xorKey !== undefined && cloud.xorKey !== null && !isNaN(Number(cloud.xorKey))) ? Number(cloud.xorKey) : 0x5A;
         return cipherBytes.map(b => String.fromCharCode(b ^ xorKey)).join('');
     }
 
@@ -2039,7 +2049,7 @@
                     username: d.username,
                     displayName: d.displayName || d.username,
                     role: d.role || 'factory',
-                    activeFactory: d.activeFactory || (d.username === 'admin' ? getActiveFactoryId() : d.username),
+                    activeFactory: d.activeFactory || prev.activeFactory || (d.username === 'admin' ? getActiveFactoryId() : d.username),
                     onlineStatus: d.onlineStatus === true,
                     lastSeenAt: d.lastSeenAt || d.updatedAt || null
                 };
@@ -2076,6 +2086,7 @@
     function clearSession(onlyForUsername = null) {
         stopPresenceHeartbeat();
         sessionStorage.removeItem(SESSION_STORAGE_KEY);
+        sessionStorage.removeItem(nsKey('qc_power_user'));
         sessionStorage.removeItem('qc_power_user');
         if (!onlyForUsername) {
             localStorage.removeItem(SESSION_STORAGE_KEY);
@@ -2361,8 +2372,12 @@
                     return { ok: true, uid: cred.user.uid, mode: modeLabel, resolvedAuthVersion: ver };
                 }
             } catch (signErr) {
-                lastErrCode = signErr?.code || lastErrCode;
-                if (signErr?.code === 'auth/too-many-requests') {
+                const code = signErr?.code || '';
+                const strongRejectCodes = ['auth/wrong-password', 'auth/invalid-credential', 'auth/invalid-login-credentials', 'auth/user-disabled', 'auth/too-many-requests'];
+                if (strongRejectCodes.includes(code) || !strongRejectCodes.includes(lastErrCode)) {
+                    lastErrCode = code || lastErrCode;
+                }
+                if (code === 'auth/too-many-requests') {
                     return { fatalError: 'auth/too-many-requests' };
                 }
                 return null;
@@ -2374,10 +2389,11 @@
         if (firstTry?.ok) return firstTry;
         if (firstTry?.fatalError) return { ok: false, uid: null, mode: 'local', error: firstTry.fatalError };
 
-        // 2) Probe bounded rotated .vN versions (newest +3 upward, then max 6 downward)
+        // 2) Probe bounded rotated .vN versions (up to max(preferredVer + 12, 16) upward, then downward to 1)
         const probeSet = [];
-        for (let v = preferredVer + 3; v > preferredVer; v--) probeSet.push(v);
-        for (let v = preferredVer - 1; v >= Math.max(1, preferredVer - 6); v--) probeSet.push(v);
+        const maxProbeVer = Math.max(preferredVer + 12, 16);
+        for (let v = preferredVer + 1; v <= maxProbeVer; v++) probeSet.push(v);
+        for (let v = preferredVer - 1; v >= Math.max(1, preferredVer - 8); v--) probeSet.push(v);
         for (const ver of probeSet) {
             const probeRes = await trySignInVersion(ver, 'email-versioned');
             if (probeRes?.ok) return probeRes;
@@ -2410,39 +2426,39 @@
 
         for (const spec of SEED_USERS_SPEC) {
             const uDoc = reg[spec.username];
-            let provisionedUid = '';
-            // When Admin logs in, also ensure all 5 initial Email/Password Auth accounts exist in Firebase Authentication
-            if (secAuth) {
-                try {
-                    const cred = await secAuth.createUserWithEmailAndPassword(
-                        buildAuthEmail(spec.username, uDoc.authVersion || 1),
-                        deriveFirebaseAuthSecret(spec.username, spec.plain)
-                    );
-                    provisionedUid = cred.user?.uid || '';
-                    await secAuth.signOut();
-                } catch (e) {
-                    // auth/email-already-in-use is expected when already created
-                }
-            }
+            if (!uDoc) continue;
             try {
                 const ref = fbDb.collection('users').doc(spec.username);
                 const snap = await ref.get();
-                if (!snap.exists) {
-                    await ref.set({
-                        username: uDoc.username,
-                        displayName: uDoc.displayName,
-                        role: uDoc.role,
-                        salt: uDoc.salt,
-                        passwordHash: uDoc.passwordHash,
-                        authVersion: uDoc.authVersion || 1,
-                        authEmail: buildAuthEmail(spec.username, uDoc.authVersion || 1),
-                        authUid: spec.username === (session?.username) ? fbAuth.currentUser.uid : provisionedUid,
-                        active: true,
-                        createdAt: uDoc.createdAt,
-                        updatedAt: new Date().toISOString(),
-                        createdBy: 'system'
-                    });
+                if (snap.exists) continue;
+                let provisionedUid = '';
+                // Only provision Firebase Auth when /users/{username} does not exist yet (prevents 6x EMAIL_EXISTS spam)
+                if (secAuth && spec.username !== session?.username) {
+                    try {
+                        const cred = await secAuth.createUserWithEmailAndPassword(
+                            buildAuthEmail(spec.username, uDoc.authVersion || 1),
+                            deriveFirebaseAuthSecret(spec.username, spec.plain)
+                        );
+                        provisionedUid = cred.user?.uid || '';
+                        await secAuth.signOut();
+                    } catch (e) {
+                        // auth/email-already-in-use is expected if Auth was pre-created
+                    }
                 }
+                await ref.set({
+                    username: uDoc.username,
+                    displayName: String(uDoc.displayName || uDoc.username).slice(0, 100),
+                    role: uDoc.role,
+                    salt: uDoc.salt,
+                    passwordHash: uDoc.passwordHash,
+                    authVersion: uDoc.authVersion || 1,
+                    authEmail: buildAuthEmail(spec.username, uDoc.authVersion || 1),
+                    authUid: spec.username === (session?.username) ? fbAuth.currentUser.uid : provisionedUid,
+                    active: true,
+                    createdAt: uDoc.createdAt,
+                    updatedAt: new Date().toISOString(),
+                    createdBy: 'system'
+                });
             } catch (e) {
                 // Non-admin user won't have write access for other accounts under strict rules, which is expected
             }
@@ -2995,12 +3011,13 @@
                             }
                         }
                     }
-                    // Strip any undefined keys recursively and guard Firestore 1MB doc limit
+                    // Strip any undefined keys recursively and guard Firestore 1MB doc limit using real UTF-8 byte length
                     cloudDetails = JSON.parse(JSON.stringify(cloudDetails));
-                    if (JSON.stringify(cloudDetails).length > 760000) {
+                    if (utf8ByteLength(JSON.stringify(cloudDetails)) > 760000) {
                         delete cloudDetails.beforeTxs;
                         delete cloudDetails.afterTxs;
-                        if (JSON.stringify(cloudDetails).length > 760000) {
+                        delete cloudDetails.txDelta;
+                        if (utf8ByteLength(JSON.stringify(cloudDetails)) > 760000) {
                             cloudDetails.canRollback = false;
                             delete cloudDetails.beforeMeta;
                             delete cloudDetails.afterMeta;
@@ -3222,13 +3239,17 @@
     }
 
     function clearWorkingLocalStorage() {
+        let shouldClearSharedWorking = true;
         try {
             localStorage.removeItem(WORKING_OWNER_KEY);
             const gOwner = localStorage.getItem(GLOBAL_WORKING_OWNER_KEY) || '';
-            if (!gOwner || gOwner.startsWith(`${GROUP_ID}::`)) {
+            if (gOwner && !gOwner.startsWith(`${GROUP_ID}::`)) {
+                shouldClearSharedWorking = false;
+            } else {
                 localStorage.removeItem(GLOBAL_WORKING_OWNER_KEY);
             }
         } catch (e) { }
+        if (!shouldClearSharedWorking) return;
         TENANT_KEYS.forEach(k => {
             try { localStorage.removeItem(k); } catch (e) { }
         });
@@ -3239,9 +3260,11 @@
         try {
             purgeLegacyLocalStorageBloat();
             const activeId = getActiveFactoryId();
+            const gOwner = localStorage.getItem(GLOBAL_WORKING_OWNER_KEY) || '';
+            const expectedGlobal = activeId ? `${GROUP_ID}::${activeId}` : '';
             if (!activeId) {
                 clearWorkingLocalStorage();
-            } else if (localStorage.getItem(WORKING_OWNER_KEY) !== activeId) {
+            } else if (localStorage.getItem(WORKING_OWNER_KEY) !== activeId || (gOwner && gOwner !== expectedGlobal)) {
                 clearWorkingLocalStorage();
             }
         } catch (e) { /* Ignore storage restrictions */ }
@@ -4697,13 +4720,18 @@
                 scheduleCloudAutoHealIfNeeded();
                 return cloudPayload;
             }
-            if (!cloudPayload.initialized && localPayload.initialized) {
+            if (!isReadOnlySession() && !cloudPayload.initialized && localPayload.initialized) {
                 cloudStatus = 'offline';
-                cloudStatusNote = 'มีข้อมูลในเครื่องรอซิงค์ขึ้น Cloud DB';
+                cloudStatusNote = 'มีข้อมูลในเครื่องรอซิงค์ขึ้น Cloud DB (กำลังลองซิงค์ซ้ำ)';
                 updateCloudBadgeUI();
+                setTimeout(() => {
+                    if (!isReadOnlySession() && getActiveFactoryId() === factoryId) {
+                        saveFactoryToCloudNow(factoryId, memoryTenantPayloads[factoryId] || localPayload).catch(() => { });
+                    }
+                }, 2500);
                 return localPayload;
             }
-            if (localPayload._dirtyOffline === true && localTs > cloudTs && localPayload.initialized) {
+            if (!isReadOnlySession() && localPayload._dirtyOffline === true && localTs > cloudTs && localPayload.initialized) {
                 cloudStatus = 'offline';
                 cloudStatusNote = 'มีข้อมูลที่ยังไม่ได้ซิงค์ขึ้น Cloud DB (กำลังลองซิงค์ซ้ำ)';
                 updateCloudBadgeUI();
@@ -4859,9 +4887,9 @@
                 customQCLimits: plainObj(payload.custom_qc_limits)
             }));
             let factoryWriteData = buildFactoryDoc();
-            if (JSON.stringify(factoryWriteData).length > 820000 && planningForCloud.frontendMeta?.days) {
+            if (utf8ByteLength(JSON.stringify(factoryWriteData)) > 840000 && planningForCloud.frontendMeta?.days) {
                 const dayKeys = Object.keys(planningForCloud.frontendMeta.days).sort();
-                while (dayKeys.length > 30 && JSON.stringify(factoryWriteData).length > 820000) {
+                while (dayKeys.length > 30 && utf8ByteLength(JSON.stringify(factoryWriteData)) > 840000) {
                     const dropCount = Math.max(1, Math.floor(dayKeys.length * 0.25));
                     dayKeys.splice(0, dropCount).forEach(k => { delete planningForCloud.frontendMeta.days[k]; });
                     factoryWriteData = buildFactoryDoc();
@@ -4872,12 +4900,10 @@
             currentStage = 'factory-bootstrap';
             let parentExists = Boolean(knownParentDocExistsByFactory[factoryId]);
             if (!parentExists) {
-                try {
-                    const preSnap = await docRef.get();
-                    trackQuotaOp({ reads: 1 });
-                    parentExists = preSnap.exists;
-                    if (parentExists) knownParentDocExistsByFactory[factoryId] = true;
-                } catch (e) { parentExists = false; }
+                const preSnap = await withCloudTimeout(docRef.get(), 10000, 'timeout');
+                trackQuotaOp({ reads: 1 });
+                parentExists = preSnap.exists;
+                if (parentExists) knownParentDocExistsByFactory[factoryId] = true;
             }
             if (!parentExists) {
                 const initStub = {
@@ -5022,19 +5048,19 @@
                 // Delete stale monthly chunks & migrated legacy chunk_0..N AFTER parent manifest points to monthly chunks
                 if (staleChunkIds.length > 0 && typeof fbDb.batch === 'function') {
                     const delGroups = [];
-                    for (let i = 0; i < staleChunkIds.length; i += 40) {
-                        delGroups.push(staleChunkIds.slice(i, i + 40));
+                    for (let i = 0; i < staleChunkIds.length; i += 10) {
+                        delGroups.push(staleChunkIds.slice(i, i + 10));
                     }
                     await runInWaves(delGroups, 3, async (grp, dIdx) => {
                         try {
                             await commitBatchSafe((batch) => {
                                 grp.forEach((cid) => batch.delete(chunksCol.doc(cid)));
                             }, `stale-delete-${dIdx}`);
-                        } catch (e) { }
+                        } catch (e) { console.warn('Stale chunk cleanup note:', e?.code || e?.message); }
                     });
                 } else if (staleChunkIds.length > 0) {
                     await runInWaves(staleChunkIds, 10, async (cid) => {
-                        try { await chunksCol.doc(cid).delete(); } catch (e) { }
+                        try { await chunksCol.doc(cid).delete(); } catch (e) { console.warn('Stale chunk cleanup note:', e?.code || e?.message); }
                     });
                 }
             }
@@ -5721,7 +5747,14 @@
                 body.stockms-readonly-mode button[onclick*="addDistillation"],
                 body.stockms-readonly-mode button[onclick*="removeDistillation"],
                 body.stockms-readonly-mode button[onclick*="addTransfer"],
-                body.stockms-readonly-mode button[onclick*="removeTransfer"] {
+                body.stockms-readonly-mode button[onclick*="removeTransfer"],
+                body.stockms-readonly-mode button[onclick*="toggleBatchRateGroup"],
+                body.stockms-readonly-mode button[onclick*="setAllBatchesRateGroup"],
+                body.stockms-readonly-mode button[onclick*="setLastBatchRateGroup"],
+                body.stockms-readonly-mode button[onclick*="resetCustomBlendingVol"],
+                body.stockms-readonly-mode button[onclick*="resetStartBatchNoAuto"],
+                body.stockms-readonly-mode button[onclick*="setBlendingInputUnit"],
+                body.stockms-readonly-mode .mobile-nav-item[data-view="form"] {
                     display: none !important;
                 }
                 body.stockms-readonly-mode button[onclick*="editTransactionQC("] {
@@ -5731,8 +5764,8 @@
                 body.stockms-readonly-mode #view-form input,
                 body.stockms-readonly-mode #view-form select,
                 body.stockms-readonly-mode #view-form textarea,
-                body.stockms-readonly-mode #qcSettingsCards input,
-                body.stockms-readonly-mode #qcSettingsCards select {
+                body.stockms-readonly-mode #qcSettingsCardsContainer input,
+                body.stockms-readonly-mode #qcSettingsCardsContainer select {
                     pointer-events: none !important;
                     background-color: #f8fafc !important;
                     opacity: 0.88;
@@ -5895,7 +5928,7 @@
 
         if (typeof window.saveCustomQCLimitsToStorage === 'function' && !window.saveCustomQCLimitsToStorage.__stockmsWrapped) {
             const origQcSave = window.saveCustomQCLimitsToStorage;
-            const wrappedQc = function () {
+            const wrappedQc = function (limits) {
                 if (isReadOnlySession()) {
                     notifyReadOnlyBlocked();
                     return;
@@ -5904,6 +5937,21 @@
                 const beforeSnap = (!isApplyingRollback && fId) ? (pendingDiffBeforeMap[fId] || clonePayloadSnapshot(readTenantLocalPayload(fId))) : null;
                 const res = origQcSave.apply(this, arguments);
                 try {
+                    if (fId) {
+                        const base = clonePayloadSnapshot(readWorkingPayload(fId)) || readWorkingPayload(fId);
+                        let nextLimits = limits;
+                        if (!nextLimits || typeof nextLimits !== 'object') {
+                            try { nextLimits = JSON.parse(localStorage.getItem('custom_qc_limits') || '{}') || {}; } catch (e) { nextLimits = {}; }
+                        }
+                        base.custom_qc_limits = JSON.parse(JSON.stringify(nextLimits));
+                        base.initialized = true;
+                        base.updatedAt = new Date().toISOString();
+                        writeTenantLocalPayload(fId, base);
+                        try {
+                            localStorage.setItem(WORKING_OWNER_KEY, fId);
+                            localStorage.setItem(GLOBAL_WORKING_OWNER_KEY, `${GROUP_ID}::${fId}`);
+                        } catch (e) { }
+                    }
                     scheduleCloudSync();
                     if (!isApplyingRollback && fId && beforeSnap) {
                         scheduleDiffLogForFactory(fId, beforeSnap);
@@ -6289,6 +6337,9 @@
     // 9. AUTHENTICATION HANDLERS (Login, Logout, Self-Service Password, Admin)
     // =========================================================================
     async function performLogin(usernameRaw, plainPassword, rememberMe) {
+        if (!HAS_GROUP_CONFIG) {
+            throw new Error('ไม่พบไฟล์ตั้งค่ากลุ่มสุรา (group-config.js) กรุณารีเฟรชหน้าเว็บหรือติดต่อผู้ดูแลระบบ');
+        }
         const username = parseUsername(usernameRaw);
         if (!username || !plainPassword) {
             throw new Error('กรุณากรอก Username และ Password ให้ครบถ้วน');
@@ -6830,34 +6881,39 @@
         const nowIso = new Date().toISOString();
 
         // Provision Firebase Auth credential on secondary app so Admin stays logged in!
-        try {
+        let provisionedFreshAuth = false;
+        const cloudOnline = Boolean(fbDb && fbAuth?.currentUser);
+        if (cloudOnline) {
             const secAuth = getSecondaryAuth();
-            if (secAuth) {
-                for (let attempt = 0; attempt < 10; attempt++) {
-                    authEmail = buildAuthEmail(username, nextVersion);
-                    try {
-                        const cred = await secAuth.createUserWithEmailAndPassword(authEmail, derivedAuthPwd);
-                        assignedUid = cred.user.uid;
-                        await secAuth.signOut();
-                        break;
-                    } catch (createErr) {
-                        if (createErr?.code === 'auth/email-already-in-use' && attempt < 9) {
-                            nextVersion++;
-                            continue;
-                        }
-                        console.info('Secondary cloud auth provision note:', createErr.code || 'skipped');
-                        break;
+            if (!secAuth) throw new Error('ไม่สามารถเตรียมระบบยืนยันตัวตนฐานข้อมูลกลางได้ กรุณาลองใหม่');
+            let lastCreateErr = null;
+            for (let attempt = 0; attempt < 15; attempt++) {
+                authEmail = buildAuthEmail(username, nextVersion);
+                try {
+                    const cred = await secAuth.createUserWithEmailAndPassword(authEmail, derivedAuthPwd);
+                    assignedUid = cred.user.uid;
+                    provisionedFreshAuth = true;
+                    await secAuth.signOut();
+                    break;
+                } catch (createErr) {
+                    lastCreateErr = createErr;
+                    if (createErr?.code === 'auth/email-already-in-use' && attempt < 14) {
+                        nextVersion++;
+                        continue;
                     }
+                    break;
                 }
             }
-        } catch (e) {
-            console.info('Secondary cloud auth provision note:', e.code || 'skipped');
+            if (!provisionedFreshAuth || !assignedUid) {
+                throw new Error('ไม่สามารถสร้างบัญชี Auth บนฐานข้อมูลกลางได้: ' + sanitizeCloudErrorMessage(lastCreateErr || 'email-collision'));
+            }
         }
 
         const safeRole = ['admin', 'manager', 'factory'].includes(role) ? role : (['admin', 'manager', 'factory'].includes(existing?.role) ? existing.role : 'factory');
+        const safeDisplayName = (displayName || existing?.displayName || `โรงงาน ${username.toUpperCase()}`).trim().slice(0, 100);
         const userDoc = {
             username,
-            displayName: (displayName || existing?.displayName || `โรงงาน ${username.toUpperCase()}`).trim(),
+            displayName: safeDisplayName,
             role: existing?.role === 'admin' && username === 'admin' ? 'admin' : safeRole,
             salt,
             passwordHash,
@@ -6865,16 +6921,24 @@
             authEmail,
             authUid: assignedUid,
             active: true,
-            createdAt: existing?.createdAt || nowIso,
+            createdAt: cloudExisting?.createdAt || existing?.createdAt || nowIso,
             updatedAt: nowIso,
             passwordChangedByUserAt: nowIso,
-            createdBy: existing?.createdBy || session.username
+            createdBy: cloudExisting?.createdBy || existing?.createdBy || session.username
         };
 
-        reg[username] = userDoc;
-        saveLocalUsersRegistry(reg);
+        const isSelfReset = Boolean(isEdit && username === session.username);
+        // Write audit log BEFORE rotating own authEmail so admin self-reset does not lose token permission before logging
+        if (isSelfReset) {
+            await writeAuditLog('ADMIN_RESET_PASSWORD', username, {
+                category: 'auth',
+                actionLabel: 'Admin รีเซ็ตรหัสผ่านตนเอง',
+                summaryText: `รีเซ็ตรหัสผ่าน ${username} (${userDoc.displayName}, Role: ${userDoc.role})`,
+                canRollback: false
+            });
+        }
 
-        if (fbDb && fbAuth?.currentUser) {
+        if (cloudOnline) {
             try {
                 const uRef = fbDb.collection('users').doc(username);
                 const uSnap = await uRef.get();
@@ -6919,15 +6983,21 @@
                     }
                 }
             } catch (e) {
-                console.info('Cloud user provision skipped:', e.code || e.message);
+                throw new Error('ไม่สามารถบันทึกข้อมูลบัญชีลงฐานข้อมูลกลางได้: ' + sanitizeCloudErrorMessage(e));
             }
         }
-        await writeAuditLog(isEdit ? 'ADMIN_RESET_PASSWORD' : 'ADMIN_CREATE_USER', username, {
-            category: 'auth',
-            actionLabel: isEdit ? 'Admin รีเซ็ตรหัสผ่าน' : 'Admin สร้างบัญชีใหม่',
-            summaryText: `${isEdit ? 'รีเซ็ตรหัสผ่าน' : 'สร้างบัญชี'} ${username} (${userDoc.displayName}, Role: ${userDoc.role})`,
-            canRollback: false
-        });
+
+        reg[username] = userDoc;
+        saveLocalUsersRegistry(reg);
+
+        if (!isSelfReset) {
+            await writeAuditLog(isEdit ? 'ADMIN_RESET_PASSWORD' : 'ADMIN_CREATE_USER', username, {
+                category: 'auth',
+                actionLabel: isEdit ? 'Admin รีเซ็ตรหัสผ่าน' : 'Admin สร้างบัญชีใหม่',
+                summaryText: `${isEdit ? 'รีเซ็ตรหัสผ่าน' : 'สร้างบัญชี'} ${username} (${userDoc.displayName}, Role: ${userDoc.role})`,
+                canRollback: false
+            });
+        }
         if (isEdit) {
             broadcastPasswordChangedKick(username, {
                 changedBy: session.username,
@@ -6972,10 +7042,11 @@
         const effectiveRole = (newUsername === 'admin')
             ? 'admin'
             : (['admin', 'manager', 'factory'].includes(role) ? role : (['admin', 'manager', 'factory'].includes(existing.role) ? existing.role : 'factory'));
-        const effectiveDisplay = (displayName || existing.displayName || newUsername).trim();
+        const effectiveDisplay = (displayName || existing.displayName || newUsername).trim().slice(0, 100);
 
         let cloudExisting = null;
-        if (fbDb && fbAuth?.currentUser) {
+        const cloudOnline = Boolean(fbDb && fbAuth?.currentUser);
+        if (cloudOnline) {
             try {
                 let uSnap;
                 try { uSnap = await fbDb.collection('users').doc(origUsername).get({ source: 'server' }); }
@@ -6984,12 +7055,13 @@
             } catch (e) { }
         }
 
-        let nextSalt = existing.salt;
-        let nextHash = existing.passwordHash;
+        const authSource = cloudExisting || existing;
+        let nextSalt = authSource.salt || existing.salt;
+        let nextHash = authSource.passwordHash || existing.passwordHash;
         const baseVer = Math.max(Number(existing.authVersion) || 1, Number(cloudExisting?.authVersion) || 1);
         let nextVer = isRename ? 1 : baseVer;
-        let nextAuthEmail = existing.authEmail || buildAuthEmail(newUsername, nextVer);
-        let assignedUid = existing.authUid || '';
+        let nextAuthEmail = authSource.authEmail || buildAuthEmail(newUsername, nextVer);
+        let assignedUid = authSource.authUid || '';
         const pwdChanged = Boolean(password && password.length >= 4);
 
         if (pwdChanged) {
@@ -6997,34 +7069,38 @@
             nextSalt = generateSalt(newUsername);
             nextHash = hashPasswordWithSalt(password, nextSalt);
             nextAuthEmail = buildAuthEmail(newUsername, nextVer);
-            try {
+            if (cloudOnline) {
                 const secAuth = getSecondaryAuth();
-                if (secAuth) {
-                    const derivedPwd = deriveFirebaseAuthSecret(newUsername, password);
-                    for (let attempt = 0; attempt < 10; attempt++) {
-                        nextAuthEmail = buildAuthEmail(newUsername, nextVer);
-                        try {
-                            const cred = await secAuth.createUserWithEmailAndPassword(nextAuthEmail, derivedPwd);
-                            assignedUid = cred.user.uid;
-                            await secAuth.signOut();
-                            break;
-                        } catch (createErr) {
-                            if (createErr?.code === 'auth/email-already-in-use' && attempt < 9) {
-                                nextVer++;
-                                continue;
-                            }
-                            console.info('Secondary cloud auth update note:', createErr.code || 'skipped');
-                            break;
+                if (!secAuth) throw new Error('ไม่สามารถเตรียมระบบยืนยันตัวตนฐานข้อมูลกลางได้ กรุณาลองใหม่');
+                const derivedPwd = deriveFirebaseAuthSecret(newUsername, password);
+                let provisionedFresh = false;
+                let lastCreateErr = null;
+                for (let attempt = 0; attempt < 15; attempt++) {
+                    nextAuthEmail = buildAuthEmail(newUsername, nextVer);
+                    try {
+                        const cred = await secAuth.createUserWithEmailAndPassword(nextAuthEmail, derivedPwd);
+                        assignedUid = cred.user.uid;
+                        provisionedFresh = true;
+                        await secAuth.signOut();
+                        break;
+                    } catch (createErr) {
+                        lastCreateErr = createErr;
+                        if (createErr?.code === 'auth/email-already-in-use' && attempt < 14) {
+                            nextVer++;
+                            continue;
                         }
+                        break;
                     }
                 }
-            } catch (e) {
-                console.info('Secondary cloud auth update note:', e.code || 'skipped');
+                if (!provisionedFresh || !assignedUid) {
+                    throw new Error('ไม่สามารถสร้างบัญชี Auth ใหม่บนฐานข้อมูลกลางได้: ' + sanitizeCloudErrorMessage(lastCreateErr || 'email-collision'));
+                }
             }
         } else if (isRename) {
             throw new Error('เมื่อเปลี่ยน Username กรุณากรอกรหัสผ่านใหม่ (อย่างน้อย 4 ตัวอักษร) เพื่อสร้างรหัสยืนยันบัญชีใหม่');
         }
 
+        const prevPwdChangedAt = cloudExisting?.passwordChangedByUserAt || existing.passwordChangedByUserAt || '';
         const updatedDoc = {
             username: newUsername,
             displayName: effectiveDisplay,
@@ -7034,43 +7110,53 @@
             authVersion: nextVer,
             authEmail: nextAuthEmail,
             authUid: assignedUid,
-            active: existing.active !== false,
-            createdAt: existing.createdAt || nowIso,
+            active: authSource.active !== false,
+            createdAt: cloudExisting?.createdAt || existing.createdAt || nowIso,
             updatedAt: nowIso,
-            passwordChangedByUserAt: pwdChanged ? nowIso : (existing.passwordChangedByUserAt || nowIso),
-            createdBy: existing.createdBy || session.username
+            ...(pwdChanged ? { passwordChangedByUserAt: nowIso } : (prevPwdChangedAt ? { passwordChangedByUserAt: prevPwdChangedAt } : {})),
+            createdBy: cloudExisting?.createdBy || existing.createdBy || session.username
         };
 
-        if (isRename) {
-            // Migrate local tenant payload
-            const oldPayload = readTenantLocalPayload(origUsername);
-            oldPayload.username = newUsername;
-            oldPayload.factoryName = effectiveDisplay;
-            writeTenantLocalPayload(newUsername, oldPayload);
-            try { localStorage.removeItem(`${TENANT_PREFIX}${origUsername}::__meta`); } catch (e) { }
-            TENANT_KEYS.forEach(k => { try { localStorage.removeItem(`${TENANT_PREFIX}${origUsername}::${k}`); } catch (e) { } });
-            delete reg[origUsername];
-        }
-        reg[newUsername] = updatedDoc;
-        saveLocalUsersRegistry(reg);
-
-        // Migrate cloud Firestore docs if connected
-        if (fbDb && fbAuth?.currentUser) {
+        // Migrate cloud Firestore docs BEFORE mutating local cache so failed cloud writes never leave split-brain UI
+        if (cloudOnline) {
             try {
-                await fbDb.collection('users').doc(newUsername).set(updatedDoc, { merge: true });
+                const targetUserRef = fbDb.collection('users').doc(newUsername);
+                if (!isRename && cloudExisting) {
+                    const patchFields = {
+                        displayName: updatedDoc.displayName,
+                        role: updatedDoc.role,
+                        salt: updatedDoc.salt,
+                        passwordHash: updatedDoc.passwordHash,
+                        authVersion: updatedDoc.authVersion,
+                        authEmail: updatedDoc.authEmail,
+                        authUid: updatedDoc.authUid,
+                        active: updatedDoc.active,
+                        updatedAt: updatedDoc.updatedAt
+                    };
+                    if (pwdChanged) patchFields.passwordChangedByUserAt = nowIso;
+                    await targetUserRef.update(patchFields);
+                } else {
+                    await targetUserRef.set(updatedDoc);
+                }
                 if (effectiveRole === 'factory') {
                     if (isRename) {
                         const oldFRef = fbDb.collection('factories').doc(origUsername);
                         const oldFSnap = await oldFRef.get();
                         const newFRef = fbDb.collection('factories').doc(newUsername);
-                        const baseData = oldFSnap.exists ? oldFSnap.data() : {};
-                        await newFRef.set({
+                        const baseData = oldFSnap.exists ? (oldFSnap.data() || {}) : {};
+                        const nextSummary = (baseData.summary && typeof baseData.summary === 'object')
+                            ? { ...baseData.summary, username: newUsername, factoryName: effectiveDisplay }
+                            : undefined;
+                        const newFactoryDoc = {
                             ...baseData,
                             username: newUsername,
                             factoryName: effectiveDisplay,
+                            initialized: Boolean(baseData.initialized),
                             updatedAt: nowIso,
-                            updatedBy: session.username
-                        }, { merge: true });
+                            updatedBy: session.username,
+                            ...(nextSummary ? { summary: nextSummary } : {})
+                        };
+                        await newFRef.set(newFactoryDoc);
                         if (oldFSnap.exists && typeof firebase !== 'undefined' && firebase.firestore?.FieldPath) {
                             const docId = firebase.firestore.FieldPath.documentId();
                             const oldChunks = await oldFRef.collection('chunks').where(docId, '>=', 'chunk_').where(docId, '<', 'chunk`').get();
@@ -7084,11 +7170,11 @@
                         const curRef = fbDb.collection('factories').doc(newUsername);
                         const curSnap = await curRef.get();
                         if (curSnap.exists) {
-                            await curRef.set({
+                            await curRef.update({
                                 factoryName: effectiveDisplay,
                                 updatedAt: nowIso,
                                 updatedBy: session.username
-                            }, { merge: true });
+                            });
                         } else {
                             await curRef.set({
                                 username: newUsername,
@@ -7105,9 +7191,22 @@
                     try { await fbDb.collection('presence').doc(origUsername).delete(); } catch (e) { }
                 }
             } catch (e) {
-                console.info('Cloud user edit sync note:', e.code || e.message);
+                throw new Error('ไม่สามารถอัปเดตข้อมูลบัญชีบนฐานข้อมูลกลางได้: ' + sanitizeCloudErrorMessage(e));
             }
         }
+
+        if (isRename) {
+            // Migrate local tenant payload
+            const oldPayload = readTenantLocalPayload(origUsername);
+            oldPayload.username = newUsername;
+            oldPayload.factoryName = effectiveDisplay;
+            writeTenantLocalPayload(newUsername, oldPayload);
+            try { localStorage.removeItem(`${TENANT_PREFIX}${origUsername}::__meta`); } catch (e) { }
+            TENANT_KEYS.forEach(k => { try { localStorage.removeItem(`${TENANT_PREFIX}${origUsername}::${k}`); } catch (e) { } });
+            delete reg[origUsername];
+        }
+        reg[newUsername] = updatedDoc;
+        saveLocalUsersRegistry(reg);
 
         // If currently viewing the renamed factory, switch session factory pointer cleanly
         if (isRename && getActiveFactoryId() === origUsername) {
@@ -7340,24 +7439,22 @@
         return results;
     }
 
-    // Exported helper so dashboard.html togglePowerUser replaces hardcoded 'superadmin' ([HIGH-02])
+    // Exported helper so dashboard.html togglePowerUser verifies signed-in user's own credential (no hardcoded admin321 bypass)
     async function verifyCurrentOrAdminPassword(inputPassword) {
         if (!inputPassword) return false;
         const session = getSession();
-        if (isReadOnlySession(session)) return false;
+        if (!session || isReadOnlySession(session)) return false;
         const reg = getLocalUsersRegistry();
-        const candidates = [];
-        if (session && reg[session.username]) candidates.push(reg[session.username]);
-        if (reg['admin']) candidates.push(reg['admin']);
-        for (const u of candidates) {
-            if (hashPasswordWithSalt(inputPassword, u.salt) === u.passwordHash) return true;
+        const selfRec = reg[session.username];
+        if (selfRec && selfRec.salt && hashPasswordWithSalt(inputPassword, selfRec.salt) === selfRec.passwordHash) {
+            return true;
         }
         if (fbDb && fbAuth?.currentUser) {
             try {
-                const aSnap = await fbDb.collection('users').doc('admin').get();
-                if (aSnap.exists) {
-                    const d = aSnap.data();
-                    if (hashPasswordWithSalt(inputPassword, d.salt) === d.passwordHash) return true;
+                const uSnap = await fbDb.collection('users').doc(session.username).get();
+                if (uSnap.exists) {
+                    const d = uSnap.data();
+                    if (d && d.salt && hashPasswordWithSalt(inputPassword, d.salt) === d.passwordHash) return true;
                 }
             } catch (e) { }
         }
@@ -7388,6 +7485,8 @@
         }),
         getBroadcastChannelName: () => BROADCAST_CHANNEL_NAME,
         getSessionStorageKey: () => SESSION_STORAGE_KEY,
+        getQcPowerUserKey: () => nsKey('qc_power_user'),
+        getGlobalWorkingOwnerKey: () => GLOBAL_WORKING_OWNER_KEY,
         getSyncPulseKey: () => SYNC_PULSE_KEY,
         getTenantPrefix: () => TENANT_PREFIX,
         getLocalAuditLogsKey: () => LOCAL_AUDIT_LOGS_KEY,
@@ -7426,6 +7525,7 @@
                 cloudSyncTimer = null;
             }
             tabActiveFactoryId = null;
+            sessionStorage.removeItem(nsKey('qc_power_user'));
             sessionStorage.removeItem('qc_power_user');
             if (typeof window.lockQCPowerUser === 'function') {
                 try { window.lockQCPowerUser(true); } catch (e) { }
@@ -7475,9 +7575,11 @@
                 updatedAt: new Date().toISOString(),
                 ...(!IS_STAGING ? { _dirtyOffline: true } : {})
             });
-            // Await local IDB write & broadcast IMMEDIATELY so open index.html/dashboard.html tabs update in <50ms!
+            // Await local IDB write & broadcast IMMEDIATELY; only overwrite shared working localStorage when target is the active factory!
             await writeTenantLocalPayload(fId, nextPayload);
-            applyPayloadToWorkingLocalStorage(nextPayload, fId);
+            if (fId === getActiveFactoryId()) {
+                applyPayloadToWorkingLocalStorage(nextPayload, fId);
+            }
             broadcastCrossTabSync(fId, nextPayload.updatedAt);
             if (opts.localOnly) {
                 refreshMobileShellData();
@@ -7799,7 +7901,6 @@
         }
 
         delete lastWrittenChunkHashesByFactory[activeFactory];
-        delete lastWrittenChunkManifestByFactory[activeFactory];
         adminCompareCacheRows = null;
         const ok = await window.StockMSStorage.commitActivePayload(nextPayload, { factoryId: activeFactory });
         triggerHostPageReload();
@@ -9409,13 +9510,10 @@
             roleEl.disabled = (u.username === 'admin');
         }
 
-        // Pre-fill known seed password only if stored hash still matches initial seed
-        const seedSpec = SEED_USERS_SPEC.find(sp => sp.username === u.username);
-        const matchesSeed = !!(seedSpec && u.salt && hashPasswordWithSalt(seedSpec.plain, u.salt) === u.passwordHash);
         if (pwdEl) {
             pwdEl.required = false;
-            pwdEl.value = matchesSeed ? seedSpec.plain : '';
-            pwdEl.placeholder = matchesSeed ? 'แก้ไขหรือใช้รหัสเริ่มต้นนี้' : 'กรอกรหัสผ่านใหม่ (เว้นว่าง = คงเดิม)';
+            pwdEl.value = '';
+            pwdEl.placeholder = 'กรอกรหัสผ่านใหม่ (เว้นว่าง = คงเดิม)';
         }
         if (pwdLbl) pwdLbl.textContent = 'รหัสผ่าน (แก้หรือเว้นว่าง)';
         if (banner) banner.classList.remove('hidden');
@@ -10109,7 +10207,7 @@
         const modal = document.getElementById('filterPaperModal');
         if (!modal) return;
         modal.classList.remove('hidden');
-        bringModalToFront('filterPaperModal');
+        bringModalToFront(modal);
         const m = StockMSFilterPaperEngine.computeMetrics();
         fpSettingsDraftMachines = JSON.parse(JSON.stringify(m.data.machines));
         if (initialTab) {
@@ -11717,28 +11815,28 @@
 
         if (!qcValues) return;
 
-        // Persist to localStorage, sync host in-memory lexical `transactions` via reloadAllStorageData(), then trigger saveData()
-        const beforeSnap = clonePayloadSnapshot(readTenantLocalPayload(fId));
-        txs[txIdx].qcData = qcValues;
-        localStorage.setItem('liquor_transactions', JSON.stringify(txs));
-        if (typeof window.reloadAllStorageData === 'function') {
-            window.reloadAllStorageData();
+        // Commit via StockMSStorage.commitActivePayload so memoryTenantPayloads, IDB, localStorage & Cloud DB stay 100% in sync (fixes preferMemOverLocal discard!)
+        const activePayload = clonePayloadSnapshot(readWorkingPayload(fId)) || readWorkingPayload(fId);
+        const liveTxs = Array.isArray(activePayload?.liquor_transactions) ? activePayload.liquor_transactions : [];
+        const liveIdx = liveTxs.findIndex(t => String(t.id) === String(txId));
+        if (liveIdx === -1) {
+            Swal.fire('ไม่พบรายการ', 'ไม่พบรายการอ้างอิงในฐานข้อมูลล่าสุด', 'error');
+            return;
         }
-
-        if (typeof window.saveData === 'function' && window.saveData.__stockmsWrapped) {
-            window.saveData();
-        } else {
-            const nextPayload = readWorkingPayload(fId);
-            nextPayload.initialized = true;
-            writeTenantLocalPayload(fId, nextPayload);
-            scheduleCloudSync();
-            await recordWorkspaceChangeLog(fId, beforeSnap, nextPayload);
-        }
+        liveTxs[liveIdx].qcData = qcValues;
+        activePayload.liquor_transactions = liveTxs;
+        await window.StockMSStorage.commitActivePayload(activePayload, {
+            sourceApp: isFrontendPage() ? 'Frontend' : (isDashboardPage() ? 'dashboard.html' : 'index.html'),
+            action: 'QUICK_QC_ENTRY',
+            category: 'tx',
+            actionLabel: `บันทึกผลตรวจ QC ถัง ${tx.tankId}`,
+            summaryText: `อัปเดตผลวิเคราะห์ QC ถัง ${tx.tankId} (Batch ${tx.batch || '-'})`
+        });
 
         triggerHostPageReload();
         refreshMobileShellData();
         refreshQcPendingReminders();
-        Swal.fire('บันทึกผลวิเคราะห์สำเร็จ!', `อัปเดตผลตรวจ QC ของถัง ${tx.tankId} เรียบร้อยแล้ว`, 'success');
+        Swal.fire('บันทึกผลวิเคราะห์สำเร็จ!', `อัปเดตผลตรวจ QC ของถัง ${escapeHtml(tx.tankId)} เรียบร้อยแล้ว`, 'success');
     }
 
     async function renderAuthHeaderControls() {

@@ -2004,8 +2004,12 @@
             });
         }
 
+        function getQcPowerUserSessionKey() {
+            return window.StockMSAuth?.getQcPowerUserKey?.() || 'qc_power_user';
+        }
+
         function updateAllData() {
-            if (sessionStorage.getItem('qc_power_user') !== 'unlocked' && isQCPowerUserUnlocked) {
+            if (window.StockMSAuth?.isReadOnly?.() || (sessionStorage.getItem(getQcPowerUserSessionKey()) !== 'unlocked' && isQCPowerUserUnlocked)) {
                 lockQCPowerUser(true);
             }
             const { txs, customTanks, tankConfig, globalSettings, planningData } = loadData();
@@ -2428,7 +2432,7 @@
 
                     let tType = (isBlendingTank(srcFinal) || isBlendingTank(dstFinal) || isBottlingTankId(srcFinal) || isBottlingTankId(dstFinal)) ? '40Deg' : (tankTypeMap[srcFinal] || tankTypeMap[dstFinal] || tankTypeMap[outTx.tankId] || tankTypeMap[inTx.tankId] || ((srcFinal.includes('/111') || srcFinal.startsWith('2319') || dstFinal.includes('/111') || dstFinal.startsWith('2319')) ? '40Deg' : 'High'));
 
-                    if (isBlendingTank(dstFinal) || inTx.targetDegree == '40') {
+                    if (isBlendingTank(dstFinal)) {
                         tType = 'BlendIn';
                     } else if (isSrcHigh && isDstBlendOr40) {
                         tType = 'CrossBlend';
@@ -2495,7 +2499,7 @@
                     from = src !== 'ไม่ระบุ' ? src : (type.includes('OUT') ? tx.tankId : 'ไม่ระบุ');
                     to = dst !== 'ไม่ระบุ' ? dst : (type.includes('IN') ? tx.tankId : 'ไม่ระบุ');
 
-                    if ((isBlendingTank(tx.tankId) || isBlendingTank(to) || tx.targetDegree == '40' || tx.targetDegree == 40) && type.includes('IN')) {
+                    if ((isBlendingTank(tx.tankId) || isBlendingTank(to)) && type.includes('IN')) {
                         cat = 'blendIn40'; from = from !== 'ไม่ระบุ' ? from : 'ถังปรุง'; to = tx.tankId;
                     } else {
                         const refTank = (from !== 'ไม่ระบุ' && tankTypeMap[from]) ? from : ((to !== 'ไม่ระบุ' && tankTypeMap[to]) ? to : tx.tankId);
@@ -2519,13 +2523,13 @@
                 } else if (type.includes('OUT')) {
                     if (isBlendingTank(tx.tankId)) {
                         cat = 'ignore';
-                    } else if (tType === 'High') {
+                    } else if (isRawGroup(tType)) {
                         cat = 'blendOut70'; from = tx.tankId; to = 'ถังปรุง';
                     } else {
                         cat = 'ignore';
                     }
                 } else {
-                    cat = (isBlendingTank(tx.tankId) || tType !== 'High' || tx.targetDegree == '40' || tx.targetDegree == 40) ? 'blendIn40' : 'receive70';
+                    cat = (isBlendingTank(tx.tankId) || !isRawGroup(tType) || tx.targetDegree == '40' || tx.targetDegree == 40) ? 'blendIn40' : 'receive70';
                     from = 'อื่นๆ'; to = tx.tankId;
                 }
 
@@ -2544,14 +2548,14 @@
                 const isExplicitTransfer = group.some(t => (t.type || '').toUpperCase().includes('TRANSFER'));
                 const has70 = group.some(t => {
                     const tid = t.tankId;
-                    return !isBlendingTank(tid) && !isBottlingTankId(tid) && (tankTypeMap[tid] === 'High' || (!String(tid).includes('/111') && !String(tid).startsWith('2319')));
+                    return !isBlendingTank(tid) && !isBottlingTankId(tid) && (isRawGroup(tankTypeMap[tid]) || (!tankTypeMap[tid] && !String(tid).includes('/111') && !String(tid).startsWith('2319')));
                 });
                 const has40 = group.some(t => {
                     const tid = t.tankId;
-                    return isBlendingTank(tid) || isBottlingTankId(tid) || tankTypeMap[tid] !== 'High' || String(tid).includes('/111') || String(tid).startsWith('2319') || t.targetDegree == '40' || t.targetDegree == 40;
+                    return isBlendingTank(tid) || isBottlingTankId(tid) || (tankTypeMap[tid] && !isRawGroup(tankTypeMap[tid])) || String(tid).includes('/111') || String(tid).startsWith('2319') || t.targetDegree == '40' || t.targetDegree == 40;
                 });
                 const isCrossDegreeBlend = hasOut && hasIn && has70 && has40 && !isExplicitTransfer;
-                const isBlend = group.some(t => (t.type || '').toUpperCase().includes('BLEND')) || isCrossDegreeBlend || group.some(t => isBlendingTank(t.tankId)) || group.some(t => t.targetDegree == '40' || t.targetDegree == 40);
+                const isBlend = group.some(t => (t.type || '').toUpperCase().includes('BLEND')) || isCrossDegreeBlend || group.some(t => isBlendingTank(t.tankId)) || (!isExplicitTransfer && group.some(t => t.targetDegree == '40' || t.targetDegree == 40));
 
                 if (!isBlend && (isExplicitTransfer || (hasOut && hasIn))) {
                     let fromTanks = [], toTanks = [], maxVol = 0, referenceTankId = null;
@@ -2582,7 +2586,7 @@
 
                     const refTank = fromTanks[0] || toTanks[0] || referenceTankId;
                     const tType = (isBlendingTank(refTank) || isBottlingTankId(refTank)) ? '40Deg' : (tankTypeMap[refTank] || ((String(refTank).includes('/111') || String(refTank).startsWith('2319')) ? '40Deg' : 'High'));
-                    let cat = tType === 'High' ? 'transfer70' : 'transfer40';
+                    let cat = isRawGroup(tType) ? 'transfer70' : 'transfer40';
 
                     if (flow[cat]) {
                         flow[cat].total += maxVol;
@@ -2648,16 +2652,19 @@
 
             const calcAvg = (data) => {
                 const avg = { deg: 0, ph: 0, acid: 0, ald: 0, fus: 0, tur: 0 };
+                const cnt = { deg: 0, ph: 0, acid: 0, ald: 0, fus: 0, tur: 0 };
                 if (data.length === 0) return avg;
-                data.slice(-10).forEach(t => {
-                    avg.deg += parseFloat(t.qcData.degree || 0);
-                    avg.ph += parseFloat(t.qcData.ph || 0);
-                    avg.acid += parseFloat(t.qcData.acid || 0) * 1000;
-                    avg.ald += parseFloat(t.qcData.aldehyde || 0) / 2;
-                    avg.fus += parseFloat(t.qcData.fusel || 0) / 100;
-                    avg.tur += parseFloat(t.qcData.turbidity || 0) * 10;
+                const sorted = [...data].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || ((Number(a.id) || 0) - (Number(b.id) || 0)));
+                sorted.slice(-10).forEach(t => {
+                    const q = t.qcData || {};
+                    if (isValidRealQCNumeric(q.degree)) { avg.deg += parseFloat(q.degree); cnt.deg++; }
+                    if (isValidRealQCNumeric(q.ph)) { avg.ph += parseFloat(q.ph); cnt.ph++; }
+                    if (isValidRealQCNumeric(q.acid)) { avg.acid += parseFloat(q.acid) * 1000; cnt.acid++; }
+                    if (isValidRealQCNumeric(q.aldehyde)) { avg.ald += parseFloat(q.aldehyde) / 2; cnt.ald++; }
+                    if (isValidRealQCNumeric(q.fusel)) { avg.fus += parseFloat(q.fusel) / 100; cnt.fus++; }
+                    if (isValidRealQCNumeric(q.turbidity)) { avg.tur += parseFloat(q.turbidity) * 10; cnt.tur++; }
                 });
-                Object.keys(avg).forEach(k => avg[k] /= Math.min(data.length, 10));
+                Object.keys(avg).forEach(k => { avg[k] = cnt[k] > 0 ? (avg[k] / cnt[k]) : 0; });
                 return avg;
             };
 
@@ -2978,7 +2985,7 @@ Batch: ${l.batch || '-'}
         let qcSettingsActiveDegree = '70';
         let allExtractedQCRecords = [];
         let filteredQCRecordsCache = [];
-        let isQCPowerUserUnlocked = (sessionStorage.getItem('qc_power_user') === 'unlocked');
+        let isQCPowerUserUnlocked = (!window.StockMSAuth?.isReadOnly?.() && sessionStorage.getItem(window.StockMSAuth?.getQcPowerUserKey?.() || 'qc_power_user') === 'unlocked');
 
         // Official TIS Standards (เกณฑ์มาตรฐาน มอก. ฐานข้อมูลตั้งต้น)
         const DEFAULT_TIS_STANDARDS = {
@@ -3121,6 +3128,10 @@ Batch: ${l.batch || '-'}
         // -------------------------------------------------------------------------
         function getCustomQCLimits() {
             try {
+                const mem = window.StockMSStorage?.getWorkingMemoryPayload?.();
+                if (mem && mem.custom_qc_limits && typeof mem.custom_qc_limits === 'object') {
+                    return JSON.parse(JSON.stringify(mem.custom_qc_limits));
+                }
                 const raw = localStorage.getItem('custom_qc_limits');
                 return raw ? JSON.parse(raw) : {};
             } catch(e) {
@@ -3222,6 +3233,11 @@ Batch: ${l.batch || '-'}
         }
 
         function updateQCPowerUserUI() {
+            if (window.StockMSAuth?.isReadOnly?.() && isQCPowerUserUnlocked) {
+                isQCPowerUserUnlocked = false;
+                sessionStorage.removeItem(getQcPowerUserSessionKey());
+                sessionStorage.removeItem('qc_power_user');
+            }
             const badgeArea = document.getElementById('qcPowerUserBadgeArea');
             const insightsContainer = document.getElementById('qcSmartInsightsContainer');
             const tabBtnGuide = document.getElementById('tabBtnGuide');
@@ -3291,12 +3307,12 @@ Batch: ${l.batch || '-'}
                         : false;
                     if (ok) {
                         isQCPowerUserUnlocked = true;
-                        sessionStorage.setItem('qc_power_user', 'unlocked');
+                        sessionStorage.setItem(getQcPowerUserSessionKey(), 'unlocked');
                         updateQCPowerUserUI();
                         filterQCRecords();
                         showToast('ปลดล็อกสิทธิ์ Power User เรียบร้อยแล้ว', 'success');
                     } else {
-                        showToast('รหัสผ่านไม่ถูกต้อง! (ใช้รหัสผ่านบัญชีปัจจุบันหรือ Admin)', 'error');
+                        showToast('รหัสผ่านไม่ถูกต้อง! (ใช้รหัสผ่านบัญชีที่กำลังเข้าสู่ระบบ)', 'error');
                     }
                 }
             });
@@ -3304,6 +3320,7 @@ Batch: ${l.batch || '-'}
 
         function lockQCPowerUser(silent = false) {
             isQCPowerUserUnlocked = false;
+            sessionStorage.removeItem(getQcPowerUserSessionKey());
             sessionStorage.removeItem('qc_power_user');
             updateQCPowerUserUI();
             if (!silent) {
@@ -3337,7 +3354,7 @@ Batch: ${l.batch || '-'}
 
                     if (std.min !== null && val < std.min) {
                         status = 'LOW';
-                        dev = ((std.min - val) / std.min) * 100;
+                        dev = std.min !== 0 ? ((std.min - val) / Math.abs(std.min)) * 100 : 100;
                         isCustomViolation = std.isCustomMin;
                         limitSource = isCustomViolation ? 'เกณฑ์โรงงาน' : 'มอก.';
                         devText = `ต่ำกว่า${limitSource} (${val} < ${std.min})`;
@@ -3357,7 +3374,7 @@ Batch: ${l.batch || '-'}
                         isIssue = true;
                     } else if (std.max !== null && val > std.max) {
                         status = 'HIGH';
-                        dev = ((val - std.max) / std.max) * 100;
+                        dev = std.max !== 0 ? ((val - std.max) / Math.abs(std.max)) * 100 : 100;
                         isCustomViolation = std.isCustomMax;
                         limitSource = isCustomViolation ? 'เกณฑ์โรงงาน' : 'มอก.';
                         devText = `สูงกว่า${limitSource} (${val} > ${std.max})`;
@@ -3468,11 +3485,10 @@ Batch: ${l.batch || '-'}
                 deg = tankGrp?.degreeKey || ((tId.includes('/111') || tId.startsWith('23')) ? '40' : '70');
             }
 
-            if (item.qcData && item.qcData.degree && (!deg || (deg === '70' && tankGrp?.degreeKey === '70'))) {
+            if (!deg && item.qcData && item.qcData.degree) {
                 const measured = parseFloat(item.qcData.degree);
                 if (!isNaN(measured)) {
-                    if (measured <= 45 && deg === '70') deg = '40';
-                    else if (measured >= 65 && deg !== '70') deg = '70';
+                    deg = measured >= 60 ? '70' : '40';
                 }
             }
 
@@ -4016,7 +4032,7 @@ Batch: ${l.batch || '-'}
             const paramOrder = ['degree', 'ph', 'acid', 'aldehyde', 'fusel', 'turbidity'];
             let hasAnyCustom = false;
 
-            paramOrder.forEach(k => {
+            for (const k of paramOrder) {
                 const minEl = document.getElementById(`cfg_min_${k}`);
                 const maxEl = document.getElementById(`cfg_max_${k}`);
                 const targetEl = document.getElementById(`cfg_target_${k}`);
@@ -4024,6 +4040,11 @@ Batch: ${l.batch || '-'}
                 const minVal = minEl && minEl.value.trim() !== '' ? parseFloat(minEl.value) : null;
                 const maxVal = maxEl && maxEl.value.trim() !== '' ? parseFloat(maxEl.value) : null;
                 const targetVal = targetEl && targetEl.value.trim() !== '' ? parseFloat(targetEl.value) : null;
+
+                if (minVal !== null && maxVal !== null && minVal > maxVal) {
+                    showToast(`ค่าเกณฑ์ต่ำสุด (LSL) ของ ${k} ต้องไม่มากกว่าค่าสูงสุด (USL)`, 'error');
+                    return;
+                }
 
                 if (minVal !== null || maxVal !== null || targetVal !== null) {
                     customLimits[deg][k] = {
@@ -4035,7 +4056,7 @@ Batch: ${l.batch || '-'}
                 } else {
                     delete customLimits[deg][k];
                 }
-            });
+            }
 
             if (!hasAnyCustom) {
                 delete customLimits[deg];
@@ -4565,7 +4586,10 @@ Batch: ${l.batch || '-'}
                 return;
             }
             if (!txId) return;
-            const rawTxs = JSON.parse(localStorage.getItem('liquor_transactions') || '[]');
+            const activePayload = window.StockMSStorage?.readActivePayload?.() || null;
+            const rawTxs = Array.isArray(activePayload?.liquor_transactions)
+                ? JSON.parse(JSON.stringify(activePayload.liquor_transactions))
+                : (loadData().txs || []);
             const tx = rawTxs.find(t => String(t.id) === String(txId));
             if (!tx) {
                 if (typeof Swal !== 'undefined') Swal.fire('ไม่พบรายการ', 'ไม่พบ Transaction อ้างอิงในระบบ', 'error');
@@ -4636,7 +4660,7 @@ Batch: ${l.batch || '-'}
             }
             if (typeof updateQCAlertBadges === 'function') updateQCAlertBadges();
             if (typeof filterQCRecords === 'function') filterQCRecords();
-            if (typeof renderDashboard === 'function') renderDashboard();
+            if (typeof updateAllData === 'function') updateAllData();
             Swal.fire({ icon: 'success', title: 'บันทึกผล QC สำเร็จ', confirmButtonColor: '#0891b2' });
         }
         window.editDashboardTransactionQC = editDashboardTransactionQC;
@@ -4854,6 +4878,10 @@ Batch: ${l.batch || '-'}
 
             const limits = getCustomQCLimits();
             if (!limits.__extraParams || typeof limits.__extraParams !== 'object') limits.__extraParams = {};
+            if (Object.keys(limits.__extraParams).length >= 200) {
+                showToast('รองรับพารามิเตอร์เพิ่มเติมสูงสุด 200 รายการ', 'warning');
+                return;
+            }
             const slugBase = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'param';
             let key = `custom_${slugBase}`;
             let n = 2;
@@ -4905,6 +4933,10 @@ Batch: ${l.batch || '-'}
             }
             const limits = getCustomQCLimits();
             if (!limits.__extraReadings || typeof limits.__extraReadings !== 'object') limits.__extraReadings = {};
+            if (!limits.__extraReadings[pKey] && Object.keys(limits.__extraReadings).length >= 200) {
+                showToast('รองรับหมวดผลตรวจเพิ่มเติมสูงสุด 200 รายการ', 'warning');
+                return;
+            }
             if (!Array.isArray(limits.__extraReadings[pKey])) limits.__extraReadings[pKey] = [];
             limits.__extraReadings[pKey].push({
                 id: 'r_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
@@ -5294,6 +5326,11 @@ Batch: ${l.batch || '-'}
             const tenantPrefix = window.StockMSAuth?.getTenantPrefix?.() || 'stockms_tenant::';
             if (key.includes('::')) {
                 if (!key.startsWith(`${tenantPrefix}${activeId}::`)) return;
+            } else {
+                const gKey = window.StockMSAuth?.getGlobalWorkingOwnerKey?.() || 'stockms_global_working_owner_v1';
+                const gId = window.StockMSAuth?.getGroupConfig?.()?.groupId || '';
+                const gOwner = localStorage.getItem(gKey) || '';
+                if (gOwner && gId && activeId && gOwner !== `${gId}::${activeId}`) return;
             }
             const baseKey = key.includes('::') ? key.split('::').pop() : key;
             if (DASH_SYNC_KEYS.includes(baseKey)) {

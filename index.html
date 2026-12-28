@@ -1418,11 +1418,12 @@ function showToast(message, type = 'info', title = null) {
         info: '<i class="fas fa-info-circle text-indigo-500 text-base"></i>'
     };
 
+    const escToast = typeof window.escapeHtml === 'function' ? window.escapeHtml : (s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
     toast.innerHTML = `
         <div class="flex-shrink-0">${iconMap[type] || iconMap.info}</div>
         <div class="flex-grow">
-            ${title ? `<div class="font-bold text-[10px] uppercase tracking-wider mb-0.5">${title}</div>` : ''}
-            <div class="leading-snug">${message}</div>
+            ${title ? `<div class="font-bold text-[10px] uppercase tracking-wider mb-0.5">${escToast(title)}</div>` : ''}
+            <div class="leading-snug">${escToast(message)}</div>
         </div>
         <button onclick="this.parentElement.remove()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition text-xs p-1 ml-2">
             <i class="fas fa-times"></i>
@@ -1923,12 +1924,13 @@ function viewTankSettingsHistory() {
             iconClass = 'fas fa-check-circle text-emerald-500';
         }
 
+        const escHist = typeof window.escapeHtml === 'function' ? window.escapeHtml : (s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
         html += `
             <div class="p-3 border ${borderClass} rounded-xl shadow-sm">
                 <div class="text-[10px] text-slate-400 mb-1 flex items-center justify-between">
-                    <span class="flex items-center gap-1.5"><i class="${iconClass}"></i> <i class="far fa-clock"></i> ${log.date}</span>
+                    <span class="flex items-center gap-1.5"><i class="${iconClass}"></i> <i class="far fa-clock"></i> ${escHist(log.date)}</span>
                 </div>
-                <div class="text-xs font-bold text-slate-700 leading-relaxed">${log.details}</div>
+                <div class="text-xs font-bold text-slate-700 leading-relaxed">${escHist(log.details)}</div>
             </div>
         `;
     });
@@ -2180,19 +2182,27 @@ const DEFAULT_TANKS = [
             ...Array.from({length: 4}, (_, i) => ({ id: `245/${i+1}`, b: "Building_High", cap: 221000, zone: "High Zone 5" })),
         ];
 
+        let _hadSavedCustomTanks = false;
         let TANK_DEFINITIONS = (() => {
             try {
-                const saved = JSON.parse(localStorage.getItem('custom_tanks'));
-                return Array.isArray(saved) ? saved : JSON.parse(JSON.stringify(DEFAULT_TANKS));
+                const raw = localStorage.getItem('custom_tanks');
+                const saved = raw ? JSON.parse(raw) : null;
+                if (Array.isArray(saved) && saved.length > 0) {
+                    _hadSavedCustomTanks = true;
+                    return saved;
+                }
+                return JSON.parse(JSON.stringify(DEFAULT_TANKS));
             } catch (e) {
                 return JSON.parse(JSON.stringify(DEFAULT_TANKS));
             }
         })();
-        if (!TANK_DEFINITIONS.find(t => t.id === 'ถังปรุงสุรา 1')) {
-            TANK_DEFINITIONS.push({ id: "ถังปรุงสุรา 1", b: "Building_110", cap: 50000, zone: "40Deg Zone 1", type: "40Deg" });
-        }
-        if (!TANK_DEFINITIONS.find(t => t.id === 'ถังปรุงสุรา 2')) {
-            TANK_DEFINITIONS.push({ id: "ถังปรุงสุรา 2", b: "Building_110", cap: 50000, zone: "40Deg Zone 1", type: "40Deg" });
+        if (!_hadSavedCustomTanks) {
+            if (!TANK_DEFINITIONS.find(t => t.id === 'ถังปรุงสุรา 1')) {
+                TANK_DEFINITIONS.push({ id: "ถังปรุงสุรา 1", b: "Building_110", cap: 50000, zone: "40Deg Zone 1", type: "40Deg" });
+            }
+            if (!TANK_DEFINITIONS.find(t => t.id === 'ถังปรุงสุรา 2')) {
+                TANK_DEFINITIONS.push({ id: "ถังปรุงสุรา 2", b: "Building_110", cap: 50000, zone: "40Deg Zone 1", type: "40Deg" });
+            }
         }
 
         function isBlendingTank(tankId) {
@@ -2701,20 +2711,23 @@ if (tx.type === 'IN' || tx.type === 'INITIAL_IN' || tx.type === 'TRANSFER_IN' ||
             }
         }
 
-        function saveData() {
+        function saveData(opts = {}) {
             if (window.StockMSAuth && !window.StockMSAuth.getSession()) return;
             if (window.StockMSAuth?.isReadOnly?.()) return;
             const serializedTxs = JSON.stringify(transactions);
             const saveSmallKeys = () => {
-                // Preserve latest frontendMeta if another tab updated Frontend.html metadata
-                try {
-                    const payloadPlan = window.StockMSStorage?.readActivePayload?.()?.planning_data;
-                    const existingPlan = JSON.parse(localStorage.getItem('planning_data') || 'null');
-                    const latestFeMeta = payloadPlan?.frontendMeta || existingPlan?.frontendMeta;
-                    if (latestFeMeta) {
-                        planningData = { ...(planningData || {}), frontendMeta: latestFeMeta };
-                    }
-                } catch (e) { }
+                // Preserve latest frontendMeta from other tabs UNLESS caller intentionally mutated/reset it
+                if (!opts.keepCurrentFrontendMeta && !opts.resetFrontendMeta) {
+                    try {
+                        const payloadPlan = window.StockMSStorage?.getWorkingMemoryPayload?.()?.planning_data || window.StockMSStorage?.readActivePayload?.()?.planning_data;
+                        const latestFeMeta = payloadPlan?.frontendMeta;
+                        if (latestFeMeta) {
+                            planningData = { ...(planningData || {}), frontendMeta: latestFeMeta };
+                        }
+                    } catch (e) { }
+                } else if (opts.resetFrontendMeta && planningData && typeof planningData === 'object') {
+                    delete planningData.frontendMeta;
+                }
                 if (typeof getDegreeGroups === 'function') {
                     customDegreeGroups = window.StockMSDegreeGroups?.normalize
                         ? window.StockMSDegreeGroups.normalize(getDegreeGroups())
@@ -2731,10 +2744,21 @@ if (tx.type === 'IN' || tx.type === 'INITIAL_IN' || tx.type === 'TRANSFER_IN' ||
             };
             const persistToIDB = () => {
                 try {
+                    const mem = window.StockMSStorage?.getWorkingMemoryPayload?.() || null;
                     let qcObj = {};
-                    try { qcObj = JSON.parse(localStorage.getItem('custom_qc_limits') || '{}') || {}; } catch (e) {}
                     let fpObj = null;
-                    try { fpObj = JSON.parse(localStorage.getItem('filter_paper_data') || 'null'); } catch (e) {}
+                    if (!opts.clearQcAndFp) {
+                        if (mem && mem.custom_qc_limits && typeof mem.custom_qc_limits === 'object') {
+                            qcObj = mem.custom_qc_limits;
+                        } else {
+                            try { qcObj = JSON.parse(localStorage.getItem('custom_qc_limits') || '{}') || {}; } catch (e) {}
+                        }
+                        if (mem && mem.filter_paper_data && typeof mem.filter_paper_data === 'object') {
+                            fpObj = mem.filter_paper_data;
+                        } else {
+                            try { fpObj = JSON.parse(localStorage.getItem('filter_paper_data') || 'null'); } catch (e) {}
+                        }
+                    }
                     window.StockMSStorage?.saveMemoryAndIDB?.({
                         liquor_transactions: transactions,
                         tank_config: tankConfig,
@@ -2947,7 +2971,7 @@ if (tx.type === 'IN' || tx.type === 'INITIAL_IN' || tx.type === 'TRANSFER_IN' ||
                             recalculateState();
                             if (res.ok === false) {
                                 const cloudErr = window.StockMSStorage?.getLastCloudError?.();
-                                const safeMsg = cloudErr ? (window.StockMSStorage?.sanitizeError?.(cloudErr.message) || cloudErr.message) : '';
+                                const safeMsg = cloudErr ? (window.StockMSAuth?.sanitizeError?.(cloudErr.message) || 'ไม่สามารถซิงค์ฐานข้อมูลกลางได้') : '';
                                 const errNote = cloudErr ? ` [${cloudErr.code}/${cloudErr.stage}: ${safeMsg}]` : '';
                                 Swal.fire('นำเข้าข้อมูลในเครื่องแล้ว (รอซิงค์)', `บันทึกในเครื่องเรียบร้อย แต่ยังส่งขึ้นฐานข้อมูลกลางไม่สำเร็จ${errNote}`, 'warning');
                             } else {
@@ -2959,7 +2983,7 @@ if (tx.type === 'IN' || tx.type === 'INITIAL_IN' || tx.type === 'TRANSFER_IN' ||
                     }
                     throw new Error('ไม่พบระบบนำเข้าข้อมูล StockMSBackup');
                 } catch (err) { 
-                    const safeErr = window.StockMSStorage?.sanitizeError?.(err) || err.message;
+                    const safeErr = window.StockMSAuth?.sanitizeError?.(err) || 'รูปแบบไฟล์ไม่ถูกต้อง';
                     Swal.fire('พบข้อผิดพลาด', 'รูปแบบไฟล์ JSON ไม่ถูกต้อง หรือข้อมูลเสียหาย: ' + safeErr, 'error'); 
                     console.error("Import Error:", err);
                 }
@@ -2989,7 +3013,8 @@ if (tx.type === 'IN' || tx.type === 'INITIAL_IN' || tx.type === 'TRANSFER_IN' ||
                     tankSettingsHistory = [];
                     localStorage.removeItem('custom_qc_limits');
                     localStorage.removeItem('filter_paper_data');
-                    saveData();
+                    recalculateState();
+                    saveData({ resetFrontendMeta: true, clearQcAndFp: true });
                     if (window.StockMSStorage?.syncNow) window.StockMSStorage.syncNow();
                     syncAllDegreeAndBuildingUI();
                     Swal.fire('Cleared!', 'ล้างข้อมูลโรงงานเรียบร้อยแล้ว', 'success');
@@ -3040,18 +3065,20 @@ if (tx.type === 'IN' || tx.type === 'INITIAL_IN' || tx.type === 'TRANSFER_IN' ||
                         const isSelected = msSelectedTank === t.id;
                         const isFirst = i === 0;
                         const isLast = i === grouped[bKey].length - 1;
+                        const safeIdHtml = escMsB(t.id);
+                        const safeIdJs = escMsB(String(t.id ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r|\n/g, ' '));
 
                         list.innerHTML += `
                             <div class="px-2 py-1.5 cursor-pointer rounded text-sm flex justify-between items-center transition mb-1 ${isSelected ? 'bg-indigo-50 border-indigo-200 border text-indigo-700 font-bold' : 'hover:bg-slate-100 text-slate-600 border border-transparent'}">
-                                <div onclick="msSelectTank('${t.id}')" class="flex-grow flex items-center">
+                                <div onclick="msSelectTank('${safeIdJs}')" class="flex-grow flex items-center">
                                     <i class="fas fa-database mr-2 ${isSelected ? 'text-indigo-500' : 'text-slate-300'}"></i>
-                                    <span>${t.id}</span>
+                                    <span>${safeIdHtml}</span>
                                 </div>
                                 <div class="flex items-center gap-3">
                                     <span class="text-[10px] text-slate-400">${(t.cap/1000).toLocaleString()}k</span>
                                     <div class="flex flex-col gap-0.5 border-l border-slate-200 pl-2">
-                                        <button onclick="event.stopPropagation(); msMoveTank('${t.id}', 'up')" class="${isFirst ? 'opacity-20 cursor-not-allowed' : 'hover:text-indigo-600 text-slate-400'} transition p-0.5"><i class="fas fa-chevron-up text-[10px]"></i></button>
-                                        <button onclick="event.stopPropagation(); msMoveTank('${t.id}', 'down')" class="${isLast ? 'opacity-20 cursor-not-allowed' : 'hover:text-indigo-600 text-slate-400'} transition p-0.5"><i class="fas fa-chevron-down text-[10px]"></i></button>
+                                        <button onclick="event.stopPropagation(); msMoveTank('${safeIdJs}', 'up')" class="${isFirst ? 'opacity-20 cursor-not-allowed' : 'hover:text-indigo-600 text-slate-400'} transition p-0.5"><i class="fas fa-chevron-up text-[10px]"></i></button>
+                                        <button onclick="event.stopPropagation(); msMoveTank('${safeIdJs}', 'down')" class="${isLast ? 'opacity-20 cursor-not-allowed' : 'hover:text-indigo-600 text-slate-400'} transition p-0.5"><i class="fas fa-chevron-down text-[10px]"></i></button>
                                     </div>
                                 </div>
                             </div>
@@ -3098,7 +3125,8 @@ if (tx.type === 'IN' || tx.type === 'INITIAL_IN' || tx.type === 'TRANSFER_IN' ||
             const id = document.getElementById('msNewTankId').value.trim();
             const bldg = document.getElementById('msNewTankBldg').value;
             const cap = parseFloat(document.getElementById('msNewTankCap').value);
-            if(!id || !bldg || !cap) { Swal.fire('ข้อมูลไม่ครบ', 'กรุณาระบุชื่อ อาคาร และความจุ', 'warning'); return; }
+            if(!id || !bldg || isNaN(cap) || cap <= 0) { Swal.fire('ข้อมูลไม่ครบ', 'กรุณาระบุชื่อ อาคาร และความจุมากกว่า 0', 'warning'); return; }
+            if(TANK_DEFINITIONS.length >= 1000) { Swal.fire('เต็มโควต้าถัง', 'รองรับถังสูงสุด 1,000 ถังต่อโรงงาน', 'warning'); return; }
             if(TANK_DEFINITIONS.find(t => t.id === id)) { Swal.fire('ซ้ำ', 'มีชื่อถังนี้ในระบบแล้ว', 'error'); return; }
 
             const isBlend = isBlendingTank(id);
@@ -3136,8 +3164,8 @@ if (tx.type === 'IN' || tx.type === 'INITIAL_IN' || tx.type === 'TRANSFER_IN' ||
                         window.StockMSBridge.cleanupDeletedTankInFrontendMeta(planningData.frontendMeta, deletedId);
                     }
                     msSelectedTank = null;
-                    saveData();
                     recalculateState();
+                    saveData({ keepCurrentFrontendMeta: true });
                     renderMsTankList();
                     renderMsLayerEditor();
                     if (typeof updateTankOptions === 'function') updateTankOptions();
@@ -3599,6 +3627,10 @@ function syncAllDegreeAndBuildingUI() {
 
             if (!name) { Swal.fire('ข้อมูลไม่ครบ', 'กรุณาระบุชื่ออาคาร', 'warning'); return; }
             const cleanId = editKey || rawId.replace(/\s+/g, '_') || `B_${Date.now()}`;
+            if (!editKey && Object.keys(BUILDINGS).length >= 100) {
+                Swal.fire('เต็มโควต้าอาคาร', 'รองรับอาคารสูงสุด 100 อาคารต่อโรงงาน', 'warning');
+                return;
+            }
             if (!editKey && BUILDINGS[cleanId]) {
                 Swal.fire('รหัสอาคารซ้ำ', `รหัสอาคาร "${cleanId}" มีอยู่แล้วในระบบ`, 'error');
                 return;
@@ -3687,6 +3719,10 @@ function syncAllDegreeAndBuildingUI() {
                 return;
             }
             let groups = JSON.parse(JSON.stringify(getDegreeGroups()));
+            if (!editId && groups.length >= 100) {
+                Swal.fire('เต็มโควต้ากลุ่มดีกรี', 'รองรับกลุ่มดีกรีสูงสุด 100 รายการต่อโรงงาน', 'warning');
+                return;
+            }
             if (editId) {
                 const target = groups.find(g => g.id === editId);
                 if (!target) return;
@@ -3853,7 +3889,8 @@ function syncAllDegreeAndBuildingUI() {
                 if(tankStates[newId]) { tankStates[newId].capacity = newCap; }
 
                 msSelectedTank = newId;
-                saveData();
+                recalculateState();
+                saveData({ keepCurrentFrontendMeta: true });
                 syncAllDegreeAndBuildingUI();
                 Swal.fire('อัปเดตสำเร็จ', 'แก้ไขข้อมูลถังและประเภทดีกรีเรียบร้อยแล้ว', 'success');
             }
@@ -3884,12 +3921,12 @@ function syncAllDegreeAndBuildingUI() {
                 <div class="mt-4 pt-3 border-t border-slate-200">
                     <h5 class="text-xs font-bold text-slate-600 mb-2"><i class="fas fa-flask mr-1"></i> ผลวิเคราะห์คุณภาพ (QC)</h5>
                     <div class="grid grid-cols-3 gap-2">
-                        <div><label class="block text-[10px] text-slate-500">Degree</label><input id="editL_deg" type="number" step="0.01" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${qc.degree || ''}"></div>
-                        <div><label class="block text-[10px] text-slate-500">pH</label><input id="editL_ph" type="number" step="0.01" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${qc.ph || ''}"></div>
-                        <div><label class="block text-[10px] text-slate-500">Acid</label><input id="editL_acid" type="number" step="0.0001" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${qc.acid || ''}"></div>
-                        <div><label class="block text-[10px] text-slate-500">Aldehyde</label><input id="editL_ald" type="number" step="0.01" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${qc.aldehyde || ''}"></div>
-                        <div><label class="block text-[10px] text-slate-500">Fusel</label><input id="editL_fus" type="number" step="1" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${qc.fusel || ''}"></div>
-                        <div><label class="block text-[10px] text-slate-500">Turbidity</label><input id="editL_tur" type="number" step="0.01" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${qc.turbidity || ''}"></div>
+                        <div><label class="block text-[10px] text-slate-500">Degree</label><input id="editL_deg" type="number" step="0.01" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${esc(qc.degree ?? '')}"></div>
+                        <div><label class="block text-[10px] text-slate-500">pH</label><input id="editL_ph" type="number" step="0.01" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${esc(qc.ph ?? '')}"></div>
+                        <div><label class="block text-[10px] text-slate-500">Acid</label><input id="editL_acid" type="number" step="0.0001" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${esc(qc.acid ?? '')}"></div>
+                        <div><label class="block text-[10px] text-slate-500">Aldehyde</label><input id="editL_ald" type="number" step="0.01" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${esc(qc.aldehyde ?? '')}"></div>
+                        <div><label class="block text-[10px] text-slate-500">Fusel</label><input id="editL_fus" type="number" step="1" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${esc(qc.fusel ?? '')}"></div>
+                        <div><label class="block text-[10px] text-slate-500">Turbidity</label><input id="editL_tur" type="number" step="0.01" class="w-full border rounded p-1 text-xs outline-none focus:ring-1 focus:ring-blue-500" value="${esc(qc.turbidity ?? '')}"></div>
                     </div>
                 </div>
             `;
@@ -3907,16 +3944,16 @@ function syncAllDegreeAndBuildingUI() {
                             </div>
                             <div class="col-span-1">
                                 <label class="block text-xs font-bold text-slate-500 mb-1">วันที่ (Date)</label>
-                                <input id="editL_date" type="date" class="w-full border border-slate-300 rounded p-2 text-sm outline-none focus:ring-2 focus:ring-amber-500" value="${layer.date}">
+                                <input id="editL_date" type="date" class="w-full border border-slate-300 rounded p-2 text-sm outline-none focus:ring-2 focus:ring-amber-500" value="${esc(layer.date || '')}">
                             </div>
                             <div class="col-span-1">
                                 <label class="block text-xs font-bold text-slate-500 mb-1">Batch / Lot</label>
-                                <input id="editL_batch" type="text" class="w-full border border-slate-300 rounded p-2 text-sm text-indigo-700 font-bold outline-none focus:ring-2 focus:ring-amber-500" value="${layer.batch || ''}">
+                                <input id="editL_batch" type="text" class="w-full border border-slate-300 rounded p-2 text-sm text-indigo-700 font-bold outline-none focus:ring-2 focus:ring-amber-500" value="${esc(layer.batch || '')}">
                             </div>
                         </div>
                         <div>
                             <label class="block text-xs font-bold text-slate-500 mb-1">ปริมาตร (ลิตร)</label>
-                            <input id="editL_vol" type="number" step="0.001" class="w-full border border-slate-300 rounded p-2 text-sm font-sans tabular-nums outline-none focus:ring-2 focus:ring-amber-500" value="${layer.volume}">
+                            <input id="editL_vol" type="number" step="0.001" class="w-full border border-slate-300 rounded p-2 text-sm font-sans tabular-nums outline-none focus:ring-2 focus:ring-amber-500" value="${esc(layer.volume ?? '')}">
                             <p class="text-[10px] text-amber-600 mt-1 font-bold">* ระบบจะปรับปรุงประวัติรับเข้า (Original Transaction) อัตโนมัติ</p>
                         </div>
                         ${qcHtml}
@@ -3983,7 +4020,7 @@ function syncAllDegreeAndBuildingUI() {
                     });
                 }
 
-                saveData(); recalculateState(); renderMsLayerEditor();
+                recalculateState(); saveData(); renderMsLayerEditor();
                 Swal.fire('Updated', 'แก้ไขข้อมูลเลเยอร์เรียบร้อยแล้ว', 'success');
             }
         }
@@ -4004,7 +4041,7 @@ function syncAllDegreeAndBuildingUI() {
             const def = TANK_DEFINITIONS.find(t => t.id === tx.tankId);
             const grpTank = resolveTankGroupMeta(def);
             const isHigh = grpTank?.category === 'raw';
-            const stds = getQCStandards(isHigh);
+            const stds = getQCStandards(tx.targetDegree || grpTank?.degreeKey || (isHigh ? '70' : '40'));
 
             const statusBadge = isStillInTank
                 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">คงอยู่ในถังปัจจุบัน</span>`
@@ -4137,9 +4174,12 @@ function syncAllDegreeAndBuildingUI() {
             const tx = transactions.find(t => t.id === layer.originalTxId);
             if (!tx) { Swal.fire('Error', 'ไม่พบประวัติอ้างอิงของเลเยอร์นี้', 'error'); return; }
 
+            const isPairedGroup = Boolean(tx.relatedGroup && (String(tx.type || '').includes('TRANSFER') || String(tx.type || '').includes('BLEND')));
             const res = await Swal.fire({
                 title: 'ยืนยันการลบเลเยอร์',
-                text: `คุณต้องการลบเลเยอร์นี้และประวัติ (Batch: ${layer.batch || '-'}) ออกจากระบบใช่หรือไม่?`,
+                text: isPairedGroup
+                    ? `รายการนี้เชื่อมโยงกับกลุ่มโอน/ปรุง (Batch: ${layer.batch || '-'}) ระบบจะลบคู่รายการที่เกี่ยวข้องทั้งหมดเพื่อรักษาสมดุลสต็อก ยืนยันหรือไม่?`
+                    : `คุณต้องการลบเลเยอร์นี้และประวัติ (Batch: ${layer.batch || '-'}) ออกจากระบบใช่หรือไม่?`,
                 icon: 'warning',
                 showCancelButton: true,
                 confirmButtonColor: '#d33',
@@ -4147,8 +4187,12 @@ function syncAllDegreeAndBuildingUI() {
             });
 
             if(res.isConfirmed) {
-                transactions = transactions.filter(t => t.id !== tx.id);
-                saveData(); recalculateState(); renderMsLayerEditor();
+                if (isPairedGroup) {
+                    transactions = transactions.filter(t => t.relatedGroup !== tx.relatedGroup);
+                } else {
+                    transactions = transactions.filter(t => t.id !== tx.id);
+                }
+                recalculateState(); saveData(); renderMsLayerEditor();
                 Swal.fire('Deleted!', 'ลบเลเยอร์เรียบร้อยแล้ว', 'success');
             }
         }
@@ -4237,20 +4281,28 @@ function syncAllDegreeAndBuildingUI() {
         function msSaveInitialStock() {
             if (window.StockMSAuth?.isReadOnly?.()) return;
             const def = TANK_DEFINITIONS.find(t => t.id === msSelectedTank);
+            if (!def) { Swal.fire('Error', 'ไม่พบข้อมูลถังที่เลือก', 'error'); return; }
+            if (!Array.isArray(window.msLayerData) || window.msLayerData.length === 0) {
+                Swal.fire('ยังไม่มีรายการ', 'กรุณากดเพิ่ม Layer ยอดยกมาอย่างน้อย 1 รายการ', 'warning');
+                return;
+            }
             const grpTank = resolveTankGroupMeta(def);
             const isHigh = grpTank?.category === 'raw';
             let totalVol = 0;
             
             for(let i=0; i<window.msLayerData.length; i++) {
                 let l = window.msLayerData[i];
-                if(!l.date || !l.volume || !l.batch) { Swal.fire('ข้อมูลไม่ครบ', `กรุณากรอกข้อมูล Layer ${i+1} ให้ครบ`, 'warning'); return; }
-                totalVol += parseFloat(l.volume);
+                const v = parseFloat(l.volume);
+                if(!l.date || isNaN(v) || v <= 0 || !l.batch) { Swal.fire('ข้อมูลไม่ครบ', `กรุณากรอกข้อมูล Layer ${i+1} ให้ครบ (ปริมาตรต้องมากกว่า 0)`, 'warning'); return; }
+                totalVol += v;
             }
-            if(totalVol > def.cap) { Swal.fire('Error', 'ปริมาตรรวมยอดยกมา เกินความจุของถัง', 'error'); return; }
+            const existingCur = tankStates[msSelectedTank] ? (tankStates[msSelectedTank].currentVolume || 0) : 0;
+            const projectedVol = existingCur + totalVol;
+            if(projectedVol > def.cap + 0.001) { Swal.fire('Error', `ปริมาตรรวม (${projectedVol.toLocaleString()} L) เกินความจุของถัง (${def.cap.toLocaleString()} L)`, 'error'); return; }
 
             let newInitialTxs = [];
             let relatedGroup = Date.now();
-            let showQC = !isHigh || (isHigh && def && def.cap > 0 && (totalVol / def.cap >= 0.92));
+            let showQC = !isHigh || (isHigh && def.cap > 0 && (projectedVol / def.cap >= 0.92));
             const newIds = generateTransactionIds(window.msLayerData.length);
 
             for(let i=0; i<window.msLayerData.length; i++) {
@@ -4285,7 +4337,7 @@ function syncAllDegreeAndBuildingUI() {
 
             transactions.push(...newInitialTxs);
             
-            saveData(); recalculateState(); renderMsLayerEditor();
+            recalculateState(); saveData(); renderMsLayerEditor();
             Swal.fire('Saved', 'บันทึกยอดยกมาเรียบร้อย', 'success');
         }
 
@@ -4374,7 +4426,8 @@ function manageTankSettings() {
                     const tId = document.getElementById('mTank').value;
                     let configUpdate = null;
                     if(tId) {
-                        const status = document.querySelector('input[name="tankStatus"]:checked').value;
+                        const checkedRadio = document.querySelector('input[name="tankStatus"]:checked');
+                        const status = checkedRadio ? checkedRadio.value : 'normal';
                         const note = document.getElementById('mNote').value;
                         configUpdate = { id: tId, status: status, note: note };
                     }
@@ -4396,16 +4449,19 @@ function manageTankSettings() {
                     if(result.value.configUpdate) {
                         const esc = typeof window.escapeHtml === 'function' ? window.escapeHtml : (s => String(s || ''));
                         const c = result.value.configUpdate;
-                        const prevHold = tankConfig[c.id]?.hold ? { hold: true, holdReason: tankConfig[c.id].holdReason || '' } : {};
+                        const prevCfg = tankConfig[c.id] || {};
+                        const prevPreserved = {};
+                        if (prevCfg.hold) { prevPreserved.hold = true; prevPreserved.holdReason = prevCfg.holdReason || ''; }
+                        if (typeof prevCfg.includeInCap === 'boolean') { prevPreserved.includeInCap = prevCfg.includeInCap; }
                         if(c.status === 'normal') { 
-                            if (prevHold.hold) {
-                                tankConfig[c.id] = { status: 'normal', ...prevHold };
+                            if (Object.keys(prevPreserved).length > 0) {
+                                tankConfig[c.id] = { status: 'normal', ...prevPreserved };
                             } else {
                                 delete tankConfig[c.id]; 
                             }
                             logMessages.push(`ปลดล็อคถัง ${esc(c.id)} กลับสู่สถานะปกติ (Normal)`);
                         } else { 
-                            tankConfig[c.id] = { ...prevHold, status: c.status, note: c.note, underRepair: c.status === 'repair', date: timestamp }; 
+                            tankConfig[c.id] = { ...prevPreserved, status: c.status, note: c.note, underRepair: c.status === 'repair', date: timestamp }; 
                             const statusName = c.status === 'repair' ? 'ปรับปรุง/ซ่อมแซม' : 'สินค้าทัณฑ์บน (Bonded)';
                             logMessages.push(`ตั้งค่าถัง ${esc(c.id)} เป็น ${statusName} - หมายเหตุ: ${esc(c.note) || 'ไม่มี'}`);
                         }
@@ -5625,7 +5681,8 @@ function renderPayRows() {
 
             for(let r of payRows) {
                 if(!r.tank) { Swal.fire('แจ้งเตือน', 'กรุณาระบุถังให้ครบทุกแถว', 'warning').then(() => document.getElementById(`pay_tank_${r.id}`)?.focus()); return false; }
-                if(!parseFloat(r.volume)) { Swal.fire('แจ้งเตือน', 'กรุณาระบุปริมาณให้ครบทุกแถว', 'warning').then(() => document.getElementById(`pay_vol_${r.id}`)?.focus()); return false; }
+                const pv = parseFloat(r.volume);
+                if(isNaN(pv) || pv <= 0) { Swal.fire('แจ้งเตือน', 'กรุณาระบุปริมาณมากกว่า 0 ให้ครบทุกแถว', 'warning').then(() => document.getElementById(`pay_vol_${r.id}`)?.focus()); return false; }
                 
                 let cur = tankStates[r.tank] ? tankStates[r.tank].currentVolume : 0;
                 // ถ้าเป็นการแก้ไขรายการเดิม ให้นำปริมาตรของรายการเดิมที่กำลังแก้มารวมคืน เพื่อตรวจเช็คความจุจริง
@@ -5681,12 +5738,19 @@ function renderPayRows() {
                 raw: document.getElementById(`series_b521_${r.id}`)?.value ?? r.booking521 ?? ''
             }));
             if (!(await warnInvalidIndexSapDocs(sapChecks))) return false;
+            const editGroupIdsStrRec = document.getElementById('editGroupIds').value;
+            const editRecIds = editGroupIdsStrRec ? editGroupIdsStrRec.split(',').map(Number) : [];
             for(let r of seriesRows) {
                 if(!r.tank) { Swal.fire('แจ้งเตือน', 'กรุณาระบุถังให้ครบทุกแถว', 'warning').then(() => document.getElementById(`series_tank_${r.id}`)?.focus()); return false; }
-                if(!parseFloat(r.volume)) { Swal.fire('แจ้งเตือน', 'กรุณาระบุปริมาณให้ครบทุกแถว', 'warning').then(() => document.getElementById(`series_vol_${r.id}`)?.focus()); return false; }
-                const cap = TANK_DEFINITIONS.find(t=>t.id===r.tank).cap;
-                const cur = tankStates[r.tank] ? tankStates[r.tank].currentVolume : 0;
-                if(cur + parseFloat(r.volume) > cap) {
+                const rv = parseFloat(r.volume);
+                if(isNaN(rv) || rv <= 0) { Swal.fire('แจ้งเตือน', 'กรุณาระบุปริมาณมากกว่า 0 ให้ครบทุกแถว', 'warning').then(() => document.getElementById(`series_vol_${r.id}`)?.focus()); return false; }
+                const defRec = TANK_DEFINITIONS.find(t=>t.id===r.tank);
+                const cap = defRec ? defRec.cap : 0;
+                let cur = tankStates[r.tank] ? tankStates[r.tank].currentVolume : 0;
+                if (editRecIds.length > 0) {
+                    transactions.filter(t => editRecIds.includes(t.id) && t.tankId === r.tank && t.type === 'IN').forEach(ot => { cur = Math.max(0, cur - (parseFloat(ot.volume) || 0)); });
+                }
+                if(cap > 0 && cur + rv > cap) {
                     const conf = await Swal.fire({title:'พื้นที่เกินความจุ', text:`ปริมาณที่จะรับเข้าถัง ${r.tank} จะทำให้ล้นความจุ ยืนยันบันทึกหรือไม่?`, icon:'warning', showCancelButton:true, confirmButtonColor:'#f59e0b'});
                     if(!conf.isConfirmed) return false;
                 }
@@ -5761,16 +5825,23 @@ function renderPayRows() {
             const srcSet = new Set();
             const destSet = new Set();
 
+            const editGroupIdsStr = document.getElementById('editGroupIds').value;
+            const editTrfIds = editGroupIdsStr ? editGroupIdsStr.split(',').map(Number) : [];
+
             // 1. ตรวจสอบ Source Tanks
             for(let r of trfSrcRows) {
                 if(!r.tank) { Swal.fire('Error', 'กรุณาระบุถังต้นทางให้ครบ', 'error').then(() => document.getElementById(`trf_tank_SRC_${r.id}`)?.focus()); return false; }
-                if(!parseFloat(r.volume)) { Swal.fire('Error', 'กรุณาระบุปริมาณต้นทางให้ครบ', 'error').then(() => document.getElementById(`trf_vol_SRC_${r.id}`)?.focus()); return false; }
+                const vol = parseFloat(r.volume);
+                if(isNaN(vol) || vol <= 0) { Swal.fire('Error', 'กรุณาระบุปริมาณต้นทางมากกว่า 0 ให้ครบ', 'error').then(() => document.getElementById(`trf_vol_SRC_${r.id}`)?.focus()); return false; }
                 if(srcSet.has(r.tank)) { Swal.fire('Error', `ระบุถังต้นทางซ้ำกัน: ${r.tank}`, 'error'); return false; }
                 srcSet.add(r.tank);
                 
-                const vol = parseFloat(r.volume);
-                if (tankStates[r.tank].currentVolume < vol - 0.001) { 
-                    Swal.fire('Error', `ปริมาณในถัง ${r.tank} ไม่พอจ่าย`, 'error'); 
+                let srcAvail = tankStates[r.tank] ? tankStates[r.tank].currentVolume : 0;
+                if (editTrfIds.length > 0) {
+                    transactions.filter(t => editTrfIds.includes(t.id) && t.tankId === r.tank && t.type === 'TRANSFER_OUT').forEach(ot => { srcAvail += (parseFloat(ot.volume) || 0); });
+                }
+                if (srcAvail < vol - 0.001) { 
+                    Swal.fire('Error', `ปริมาณในถัง ${r.tank} ไม่พอจ่าย (มี ${srcAvail.toLocaleString()} L)`, 'error'); 
                     return false; 
                 }
                 totalSrc += vol;
@@ -5779,16 +5850,20 @@ function renderPayRows() {
             // 2. ตรวจสอบ Dest Tanks
             for(let r of trfDestRows) {
                 if(!r.tank) { Swal.fire('Error', 'กรุณาระบุถังปลายทางให้ครบ', 'error').then(() => document.getElementById(`trf_tank_DEST_${r.id}`)?.focus()); return false; }
-                if(!parseFloat(r.volume)) { Swal.fire('Error', 'กรุณาระบุปริมาณปลายทางให้ครบ', 'error').then(() => document.getElementById(`trf_vol_DEST_${r.id}`)?.focus()); return false; }
+                const vol = parseFloat(r.volume);
+                if(isNaN(vol) || vol <= 0) { Swal.fire('Error', 'กรุณาระบุปริมาณปลายทางมากกว่า 0 ให้ครบ', 'error').then(() => document.getElementById(`trf_vol_DEST_${r.id}`)?.focus()); return false; }
                 if(destSet.has(r.tank)) { Swal.fire('Error', `ระบุถังปลายทางซ้ำกัน: ${r.tank}`, 'error'); return false; }
                 if(srcSet.has(r.tank)) { Swal.fire('Error', `ถัง ${r.tank} เป็นทั้งต้นทางและปลายทางไม่ได้`, 'error'); return false; }
                 destSet.add(r.tank);
                 
-                const vol = parseFloat(r.volume);
-                const destCap = TANK_DEFINITIONS.find(t => t.id === r.tank).cap;
-                const destCur = tankStates[r.tank] ? tankStates[r.tank].currentVolume : 0;
+                const defDest = TANK_DEFINITIONS.find(t => t.id === r.tank);
+                const destCap = defDest ? defDest.cap : 0;
+                let destCur = tankStates[r.tank] ? tankStates[r.tank].currentVolume : 0;
+                if (editTrfIds.length > 0) {
+                    transactions.filter(t => editTrfIds.includes(t.id) && t.tankId === r.tank && t.type === 'TRANSFER_IN').forEach(ot => { destCur = Math.max(0, destCur - (parseFloat(ot.volume) || 0)); });
+                }
                 
-                if (destCur + vol > destCap) { 
+                if (destCap > 0 && destCur + vol > destCap) { 
                     const confirm = await Swal.fire({ title: 'แจ้งเตือน: พื้นที่ไม่พอ', text: `ปริมาณที่จะโอนเข้าเกินความจุของถัง ${r.tank} บันทึกต่อหรือไม่?`, icon: 'warning', showCancelButton: true, confirmButtonColor: '#f59e0b' });
                     if (!confirm.isConfirmed) return false;
                 }
@@ -5802,7 +5877,6 @@ function renderPayRows() {
             }
 
             // จัดการข้อมูลเก่ากรณี Edit
-            const editGroupIdsStr = document.getElementById('editGroupIds').value;
             if (editGroupIdsStr) {
                 const idsToDelete = editGroupIdsStr.split(',').map(Number);
                 transactions = transactions.filter(t => !idsToDelete.includes(t.id));
@@ -5924,21 +5998,27 @@ function renderPayRows() {
             const totalIn = seriesRows.reduce((sum, r) => sum + parseFloat(r.volume || 0), 0);
             if (totalIn <= 0) { Swal.fire('Error', 'ปริมาณปรุง 40° รวมต้องมากกว่า 0', 'error'); return false; }
 
+            const editGroupIdsStr = document.getElementById('editGroupIds').value;
+            const editIdsSet = new Set(editGroupIdsStr ? editGroupIdsStr.split(',').map(Number) : []);
+
             for(let r of seriesRows) {
                 if(!r.tank) { Swal.fire('Error', 'กรุณาระบุถังปลายทางให้ครบ', 'error').then(() => document.getElementById(`series_tank_${r.id}`)?.focus()); return false; }
-                if(!parseFloat(r.volume)) { Swal.fire('Error', 'กรุณาระบุปริมาณปลายทางให้ครบ', 'error').then(() => document.getElementById(`series_vol_${r.id}`)?.focus()); return false; }
+                const bv = parseFloat(r.volume);
+                if(isNaN(bv) || bv <= 0) { Swal.fire('Error', 'กรุณาระบุปริมาณปลายทางมากกว่า 0 ให้ครบ', 'error').then(() => document.getElementById(`series_vol_${r.id}`)?.focus()); return false; }
                 if(!r.batch) { Swal.fire('Error', 'กรุณาระบุ Batch ให้ครบ', 'error').then(() => document.getElementById(`series_batch_${r.id}`)?.focus()); return false; }
                 if (sourceId === r.tank || sourceId2 === r.tank) { Swal.fire('Error', 'ถังต้นทางและปลายทางต้องไม่ซ้ำกัน', 'error'); return false; }
-                const cap = TANK_DEFINITIONS.find(t=>t.id===r.tank).cap;
-                const cur = tankStates[r.tank] ? tankStates[r.tank].currentVolume : 0;
-                if(cur + parseFloat(r.volume) > cap) {
+                const defBlend = TANK_DEFINITIONS.find(t=>t.id===r.tank);
+                const cap = defBlend ? defBlend.cap : 0;
+                let cur = tankStates[r.tank] ? tankStates[r.tank].currentVolume : 0;
+                if (editIdsSet.size > 0) {
+                    transactions.filter(t => editIdsSet.has(t.id) && t.tankId === r.tank && t.type === 'BLEND_IN').forEach(ot => { cur = Math.max(0, cur - (parseFloat(ot.volume) || 0)); });
+                }
+                if(cap > 0 && cur + bv > cap) {
                     const conf = await Swal.fire({title:'แจ้งเตือน: พื้นที่ไม่พอรับ', text:`ถัง ${r.tank} จะเกินความจุ ต้องการบันทึกต่อหรือไม่?`, icon:'warning', showCancelButton:true, confirmButtonColor:'#f59e0b'});
                     if(!conf.isConfirmed) return false;
                 }
             }
-
-            const editGroupIdsStr = document.getElementById('editGroupIds').value;
-            const editIdsSet = new Set(editGroupIdsStr ? editGroupIdsStr.split(',').map(Number) : []);
+            const extraBlendOuts = (editIdsSet.size > 0 && Array.isArray(window._extraBlendOutRows)) ? window._extraBlendOutRows : [];
             let avail1 = tankStates[sourceId]?.currentVolume || 0;
             let avail2 = sourceId2 ? (tankStates[sourceId2]?.currentVolume || 0) : 0;
             if (editIdsSet.size > 0) {
@@ -5957,7 +6037,7 @@ function renderPayRows() {
             }
 
             function extractLayers(tankId, amount) {
-                let extracted = []; let temp = amount; let srcLayers = JSON.parse(JSON.stringify(tankStates[tankId].layers));
+                let extracted = []; let temp = amount; let srcLayers = JSON.parse(JSON.stringify(tankStates[tankId]?.layers || []));
                 for(let layer of srcLayers) {
                     if(temp <= 0.0001) break; let take = Math.min(layer.volume, temp);
                     if (take > 0.0001) {
@@ -5970,12 +6050,17 @@ function renderPayRows() {
 
             let poolSourceLayers = extractLayers(sourceId, volOut);
             if(sourceId2 && volOut2 > 0) poolSourceLayers = poolSourceLayers.concat(extractLayers(sourceId2, volOut2));
+            extraBlendOuts.forEach(eo => {
+                if (eo.tankId && parseFloat(eo.volume) > 0) {
+                    poolSourceLayers = poolSourceLayers.concat(extractLayers(eo.tankId, parseFloat(eo.volume)));
+                }
+            });
 
             let outBatch1 = extractLayers(sourceId, volOut).map(l => l.batch).join(', ') || 'BLEND';
             let outBatch2 = sourceId2 ? extractLayers(sourceId2, volOut2).map(l => l.batch).join(', ') || 'BLEND' : '';
 
             const blendGroup = Date.now();
-            const totalBlendCount = 1 + (sourceId2 && volOut2 > 0 ? 1 : 0) + seriesRows.length;
+            const totalBlendCount = 1 + (sourceId2 && volOut2 > 0 ? 1 : 0) + extraBlendOuts.length + seriesRows.length;
             const newBlendIds = generateTransactionIds(totalBlendCount);
             let blendIdIdx = 0;
             const txsToPush = [];
@@ -5988,6 +6073,23 @@ function renderPayRows() {
                 if (Object.keys(blendFeMeta).length > 0) outTx2.feMeta = { ...blendFeMeta };
                 txsToPush.push(outTx2);
             }
+            extraBlendOuts.forEach((eo, eIdx) => {
+                const ev = parseFloat(eo.volume) || 0;
+                if (!eo.tankId || ev <= 0) return;
+                const extraOutTx = {
+                    id: newBlendIds[blendIdIdx++],
+                    date: date,
+                    tankId: eo.tankId,
+                    type: 'BLEND_OUT',
+                    volume: ev,
+                    batch: eo.batch || 'BLEND',
+                    notes: `Blend Series OUT (Tank ${eIdx + 3}).${notes ? ' ' + notes : ''}`,
+                    relatedGroup: blendGroup
+                };
+                if (Object.keys(blendFeMeta).length > 0) extraOutTx.feMeta = { ...blendFeMeta };
+                txsToPush.push(extraOutTx);
+            });
+            window._extraBlendOutRows = [];
 
             seriesRows.forEach((row, idx) => {
                 const vIn = parseFloat(row.volume);
@@ -6056,6 +6158,7 @@ function renderPayRows() {
                 document.getElementById('editGroupIds').value = groupTxs.map(t => t.id).join(',');
                 document.getElementById('editId').value = ""; 
                 
+                window._extraBlendOutRows = [];
                 if (txOuts.length > 0) {
                     document.getElementById('tDate').value = txOuts[0].date;
                     document.getElementById('bTank1').value = txOuts[0].tankId;
@@ -6063,10 +6166,14 @@ function renderPayRows() {
                     if (txOuts.length > 1) {
                         document.getElementById('bTank2').value = txOuts[1].tankId;
                         document.getElementById('tVolumeOut2').value = txOuts[1].volume;
+                    } else {
+                        document.getElementById('bTank2').value = '';
+                        document.getElementById('tVolumeOut2').value = '';
                     }
                     if (txOuts.length > 2) {
+                        window._extraBlendOutRows = txOuts.slice(2).map(x => ({ tankId: x.tankId, volume: x.volume, batch: x.batch }));
                         const extraTanks = txOuts.slice(2).map(x => `${x.tankId} (${parseFloat(x.volume).toLocaleString()} L)`).join(', ');
-                        showToast(`หมายเหตุ: รายการนี้มีถัง 70° ต้นทาง ${txOuts.length} ถัง (เกิน 2 ช่องบนฟอร์ม) ถังที่เหลือ: ${extraTanks}`, 'warning', 'คำเตือนการแก้ไขกลุ่มปรุง');
+                        showToast(`ระบบจะคงถังต้นทางใบที่ 3+ ไว้ให้อัตโนมัติเมื่อบันทึก: ${extraTanks}`, 'warning', 'หมายเหตุการแก้ไขกลุ่มปรุง');
                     }
                 }
 
@@ -9258,16 +9365,30 @@ function safeParseLocalJSON(key, fallback) {
     }
 }
 
+let _lastLoadedFactoryId = null;
 function reloadAllStorageData() {
     window.simStateCache = {};
+    const curFactoryId = window.StockMSAuth?.getActiveFactoryId?.() || null;
+    const factoryChanged = Boolean(_lastLoadedFactoryId && curFactoryId && _lastLoadedFactoryId !== curFactoryId);
+    _lastLoadedFactoryId = curFactoryId;
     const memPayload = window.StockMSStorage?.getWorkingMemoryPayload?.() || null;
     const hasMem = Boolean(memPayload && typeof memPayload === 'object');
     const rawLsTxs = localStorage.getItem('liquor_transactions');
-    if (!rawLsTxs && !(Array.isArray(memPayload?.liquor_transactions) && memPayload.liquor_transactions.length > 0)) {
+    if (factoryChanged || (!rawLsTxs && !(Array.isArray(memPayload?.liquor_transactions) && memPayload.liquor_transactions.length > 0))) {
         seriesRows = [];
         payRows = [];
         trfSrcRows = [];
         trfDestRows = [];
+        window._extraBlendOutRows = [];
+        const eg = document.getElementById('editGroupIds'); if (eg) eg.value = '';
+        const ei = document.getElementById('editId'); if (ei) ei.value = '';
+        const tn = document.getElementById('tNotes'); if (tn) tn.value = '';
+        msSelectedTank = null;
+        if (factoryChanged) {
+            document.getElementById('masterSetupModal')?.classList.add('hidden');
+            const cancelBtn = document.getElementById('cancelBtn');
+            if (cancelBtn) cancelBtn.classList.add('hidden');
+        }
     }
     // Always prefer fresh memoryTenantPayloads (from IDB/Cloud/Cross-Tab) over localStorage so deleted days & >5MB factories sync 100% accurately
     if (hasMem && Array.isArray(memPayload.liquor_transactions)) {
@@ -9301,6 +9422,7 @@ function reloadAllStorageData() {
         ? JSON.parse(JSON.stringify(memPayload.tank_settings_history))
         : safeParseLocalJSON('tank_settings_history', []);
     updateBuildingDropdowns();
+    if (typeof updateTankOptions === 'function') updateTankOptions();
     renderFilterPaperPlanningCard();
     if (!document.getElementById('dailyReportModal')?.classList.contains('hidden') && typeof loadDailyReportData === 'function') {
         loadDailyReportData();

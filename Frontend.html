@@ -2523,7 +2523,7 @@
     }
 
     function escJsAttr(str) {
-      return escHtml(String(str ?? '').replace(/\\/g, '\\\\').replace(/\r|\n/g, ' '));
+      return escHtml(String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r|\n/g, ' '));
     }
 
     let _feAgingCacheKey = null;
@@ -2536,15 +2536,15 @@
       const txs = Array.isArray(payload.liquor_transactions) ? payload.liquor_transactions : [];
       const fId = window.StockMSAuth?.getActiveFactoryId?.() || '';
       const lastTx = txs[txs.length - 1];
-      const cacheKey = `${fId}|${txs.length}|${lastTx ? `${lastTx.id}:${lastTx.date}:${lastTx.volume}:${lastTx.updatedAt || ''}` : '0'}|${payload.custom_tanks?.length || 0}`;
+      const cacheKey = `${fId}|${payload.updatedAt || ''}|${txs.length}|${lastTx ? `${lastTx.id}:${lastTx.date}:${lastTx.volume}:${lastTx.updatedAt || ''}` : '0'}|${payload.custom_tanks?.length || 0}`;
       if (!forceRefresh && _feAgingCacheKey === cacheKey && _feAgingCacheVal) {
         return _feAgingCacheVal;
       }
       const res = window.StockMSAging.computeAgingAndLineage(
         txs,
         payload.custom_tanks,
-        payload.buildings,
-        payload.degree_groups
+        payload.custom_buildings,
+        payload.custom_degree_groups
       );
       _feAgingCacheKey = cacheKey;
       _feAgingCacheVal = res || empty;
@@ -2861,6 +2861,7 @@
     function hydrateFromStockMSPayload(factoryId, payload) {
       if (!window.StockMSBridge || !payload) return;
       _feIsHydrating = true;
+      appState._factoryId = factoryId;
       try {
         const isSameFactory = factoryProfile && factoryProfile.factoryId === factoryId;
         const hydrated = window.StockMSBridge.hydrateFrontendStateFromPayload(payload, {
@@ -3011,6 +3012,10 @@
     async function flushFrontendDayCommitNow(explicitDateKey, activityOpts = {}) {
       if (_feIsHydrating || isFrontendReadOnly()) return false;
       if (!window.StockMSBridge || !window.StockMSStorage || !window.StockMSAuth?.getSession?.()) return false;
+      const activeFactoryId = window.StockMSAuth.getActiveFactoryId();
+      if (appState._factoryId && activeFactoryId && appState._factoryId !== activeFactoryId) {
+        return false; // Prevent cross-factory draft contamination during tab/factory switch
+      }
       const commitToken = _feDirtyState.lastChangeAt;
       const basePayload = window.StockMSStorage.readActivePayload();
       const dateKey = explicitDateKey || appState.activeDate;
@@ -3094,6 +3099,10 @@
     async function flushFrontendMetaOnlyNow(activityOpts = {}) {
       if (_feIsHydrating || isFrontendReadOnly()) return false;
       if (!window.StockMSBridge || !window.StockMSStorage || !window.StockMSAuth?.getSession?.()) return false;
+      const activeFactoryId = window.StockMSAuth.getActiveFactoryId();
+      if (appState._factoryId && activeFactoryId && appState._factoryId !== activeFactoryId) {
+        return false;
+      }
       const commitToken = _feDirtyState.lastChangeAt;
       const basePayload = window.StockMSStorage.readActivePayload();
       if (!basePayload) return false;
@@ -3215,13 +3224,23 @@
     window.onStockMSWorkspaceLoaded = function (factoryId, payload) {
       const session = window.StockMSAuth?.getSession?.();
       if (!session || !payload) return;
+      const prevFactory = factoryProfile?.factoryId || null;
+      if (prevFactory && prevFactory !== factoryId) {
+        if (_feSyncCommitTimer) { clearTimeout(_feSyncCommitTimer); _feSyncCommitTimer = null; }
+        if (_feCloudAutoSaveTimer) { clearTimeout(_feCloudAutoSaveTimer); _feCloudAutoSaveTimer = null; }
+        _feDirtyState.dirty = false;
+        _feDirtyState.metaDirty = false;
+        _feDirtyState.dirtyDateKey = null;
+        document.getElementById('tank-modal')?.classList.add('hidden');
+        document.getElementById('fe-viz-expand-modal')?.classList.add('hidden');
+        updateFrontendDraftBadgeUI();
+      }
       appState.currentUser = {
         username: session.username,
         displayName: session.displayName || session.username,
         role: session.role || 'factory',
         active: true
       };
-      const prevFactory = factoryProfile?.factoryId || null;
       hydrateFromStockMSPayload(factoryId, payload);
       const isAlreadyEntered = !document.getElementById('app-shell')?.classList.contains('hidden');
       if (!isAlreadyEntered) {
@@ -3251,6 +3270,12 @@
 
     window.onStockMSLogout = function (opts) {
       clearTimeout(_feSyncCommitTimer);
+      _feSyncCommitTimer = null;
+      if (_feCloudAutoSaveTimer) { clearTimeout(_feCloudAutoSaveTimer); _feCloudAutoSaveTimer = null; }
+      _feDirtyState.dirty = false;
+      _feDirtyState.metaDirty = false;
+      _feDirtyState.dirtyDateKey = null;
+      appState._factoryId = null;
       document.documentElement.classList.remove('fe-session-restoring');
       appState.currentUser = null;
       factoryProfile = null;
@@ -4663,11 +4688,8 @@
 
       refreshFrontendFactoryControls();
       populateDateSelectors();
-      if (!isReadOnly && !appState.setupCompleted && Object.keys(appState.days || {}).length <= 1 && !hasDayTransactions(appState.days[appState.activeDate])) {
-        navigateTo('setup');
-      } else {
-        navigateTo(appState.activeView || 'dashboard');
-      }
+      const targetView = (appState.activeView && appState.activeView !== 'setup') ? appState.activeView : 'dashboard';
+      navigateTo(targetView);
     }
 
     function logoutUser() {
@@ -5310,7 +5332,7 @@
             ? 'โควต้าการบันทึกข้อมูลรายวันเต็มชั่วคราว'
             : (cErr?.code === 'timeout'
               ? 'ซิงค์ Cloud DB หมดเวลา (อาจติดโควต้าเต็มหรือเน็ตขัดข้อง)'
-              : (cErr?.code || 'ไม่สามารถเชื่อมต่อ Cloud DB'));
+              : (window.StockMSAuth?.sanitizeError?.(cErr?.message || cErr?.code) || 'ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง'));
           showToast('ลบในเครื่อง + ซิงค์ index.html แล้ว (รอซิงค์ Cloud)', `${reasonTxt} — เก็บสถานะรอซิงค์ไว้ในเครื่องแล้ว (ปิดเปิดใหม่ข้อมูลที่ลบไม่เด้งกลับ)`, 'warning');
         }
         if (reopenCalendar) openDateExplorerModal(calYear, calMonth);
@@ -9862,6 +9884,7 @@
     }
 
     function saveEditedMolassesSupplier(idx) {
+      if (isFrontendReadOnly()) return;
       const s = appState.molassesSuppliers[idx];
       if (!s) return;
       const newName = document.getElementById(`mol-edit-name-${idx}`)?.value?.trim();
@@ -9893,13 +9916,14 @@
           }
         }
       });
-      saveAppState({ immediate: true });
+      saveAppState({ metaOnly: true, immediate: true });
       renderCurrentView();
       openManageMolassesSuppliersModal();
       showToast('แก้ไขชื่อบริษัทสำเร็จ', newName, 'success');
     }
 
     function deleteMolassesSupplier(idx) {
+      if (isFrontendReadOnly()) return;
       if (appState.molassesSuppliers.length <= 1) return;
       const removed = appState.molassesSuppliers.splice(idx, 1)[0];
       const fallback = getDefaultMolassesSupplierName();
@@ -9912,7 +9936,7 @@
           }
         }
       });
-      saveAppState({ immediate: true });
+      saveAppState({ metaOnly: true, immediate: true });
       renderCurrentView();
       openManageMolassesSuppliersModal();
       showToast('ลบบริษัทออกจากรายการแล้ว', removed?.name || '', 'info');
@@ -9951,11 +9975,12 @@
       day.distillation.targetTanks = normalizeDistillationTargets(day.distillation);
       const recon = computeDayReconciliation(appState.activeDate);
       const used = new Set(day.distillation.targetTanks.map((t) => t.tankId));
+      const isRawRecvTank = (t) => t.building === 'aging' || (typeof isRawStorageTankFe === 'function' ? isRawStorageTankFe(t) : t.category === 'raw');
       const nextAging = MASTER_TANKS.find((t) => {
-        if (t.building !== 'aging' || used.has(t.id) || appState.holdTanks[t.id]?.held) return false;
+        if (!isRawRecvTank(t) || used.has(t.id) || appState.holdTanks[t.id]?.held) return false;
         const tr = recon.tankRows[t.id];
         return tr && (tr.workingVol - (tr.opening - tr.colI)) > 0;
-      }) || MASTER_TANKS.find((t) => t.building === 'aging' && !used.has(t.id) && !appState.holdTanks[t.id]?.held);
+      }) || MASTER_TANKS.find((t) => isRawRecvTank(t) && !used.has(t.id) && !appState.holdTanks[t.id]?.held);
       const remainingToAllocate = Math.max(0, Number((recon.distTotal - recon.distAllocatedTotal).toFixed(2)));
       day.distillation.targetTanks.push({
         tankId: nextAging ? nextAging.id : getDefaultAgingTankId(),
@@ -9996,9 +10021,10 @@
         remaining = Number(Math.max(0, remaining - put).toFixed(2));
       }
 
-      // If still remaining > 0, automatically pick next available aging tanks
+      // If still remaining > 0, automatically pick next available raw/aging tanks
+      const isRawRecvTank = (t) => t.building === 'aging' || (typeof isRawStorageTankFe === 'function' ? isRawStorageTankFe(t) : t.category === 'raw');
       while (remaining > 0.01) {
-        const nextTank = MASTER_TANKS.find((t) => t.building === 'aging' && !used.has(t.id) && !appState.holdTanks[t.id]?.held);
+        const nextTank = MASTER_TANKS.find((t) => isRawRecvTank(t) && !used.has(t.id) && !appState.holdTanks[t.id]?.held);
         if (!nextTank) {
           if (newTargets.length > 0) {
             newTargets[newTargets.length - 1].amount = Number((newTargets[newTargets.length - 1].amount + remaining).toFixed(2));
@@ -11066,7 +11092,10 @@
       const sumBottle40 = tlDays.reduce((s, d) => s + d.bottle40, 0);
       const sumBlend70 = tlDays.reduce((s, d) => s + d.blend70, 0);
 
-      const autoPlanLiters40 = sumBottle40 > 0 ? (sumBottle40 / dayCount) * 30 : e8PlanLiters40;
+      const isBangyikhanGroup = (window.StockMSAuth?.getGroupConfig?.()?.groupId || 'bangyikhan') === 'bangyikhan';
+      const fallbackPlanLiters40 = isBangyikhanGroup ? e8PlanLiters40 : 0;
+      const fallbackBlend70 = isBangyikhanGroup ? o11AvgBlend70 : 0;
+      const autoPlanLiters40 = sumBottle40 > 0 ? (sumBottle40 / dayCount) * 30 : fallbackPlanLiters40;
       const autoPlanTe = autoPlanLiters40 / 20;
       const autoPlanAt70 = autoPlanLiters40 * (40 / 70);
       const autoBottlingMonths = autoPlanAt70 > 0 ? (e3Actual70 / autoPlanAt70) : 0;
@@ -11085,10 +11114,11 @@
         }
         return false;
       };
+      // Exclude bonded tanks from autoSlow70 because usableActual70 already excludes bonded (prevents double-subtraction!)
       const autoSlow70 = list70All
-        .filter((r) => r.isHeld || r.status === 'bonded' || !isStandard70Tank(r))
+        .filter((r) => r.status !== 'bonded' && (r.isHeld || !isStandard70Tank(r)))
         .reduce((s, r) => s + Math.max(0, r.ending), 0);
-      const autoAvgBlend70 = sumBlend70 > 0 ? (sumBlend70 / dayCount) * 30 : o11AvgBlend70;
+      const autoAvgBlend70 = sumBlend70 > 0 ? (sumBlend70 / dayCount) * 30 : fallbackBlend70;
       const usableActual70 = list70All.filter((r) => r.status !== 'bonded').reduce((s, r) => s + Math.max(0, r.ending), 0);
       const autoNetUsable70 = Math.max(0, usableActual70 - autoHeel70 - autoSlow70);
       const autoCvdMonths = autoAvgBlend70 > 0 ? (autoNetUsable70 / autoAvgBlend70) : 0;
@@ -11128,7 +11158,8 @@
       } else {
         appState.pctLiquorConfig[field] = parseFloat(val) || 0;
       }
-      scheduleFormRefresh(false);
+      saveAppState({ metaOnly: true });
+      renderCurrentView();
     }
 
     function renderSummaryPercentTab(recon) {
@@ -13200,11 +13231,12 @@
     window.addEventListener('DOMContentLoaded', () => {
       LiquidGlassEngine.init();
       initAuth();
-      if (window.StockMSAuth?.getSession?.() && window.StockMSStorage?.readActivePayload) {
+      // Only hydrate immediately if firebase-sync.js already loaded memoryTenantPayloads; otherwise wait for activateWorkspace -> onStockMSWorkspaceLoaded
+      if (window.StockMSAuth?.getSession?.() && window.StockMSStorage?.getWorkingMemoryPayload) {
         const fId = window.StockMSAuth.getActiveFactoryId();
-        const p = window.StockMSStorage.readActivePayload();
-        if (fId && p) window.onStockMSWorkspaceLoaded(fId, p);
-      } else {
+        const memP = fId ? window.StockMSStorage.getWorkingMemoryPayload(fId) : null;
+        if (fId && memP) window.onStockMSWorkspaceLoaded(fId, memP);
+      } else if (!window.StockMSAuth?.getSession?.()) {
         loadAppState();
       }
       if (window.lucide) lucide.createIcons();

@@ -17,10 +17,18 @@
         return Math.round((Number(n) || 0) * 10000) / 10000;
     }
 
+    function getLocalTodayCe() {
+        const now = new Date();
+        const y = now.getFullYear();
+        const m = String(now.getMonth() + 1).padStart(2, '0');
+        const d = String(now.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+
     function ceToBe(dateStr) {
         const s = String(dateStr || '').trim().slice(0, 10);
         const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-        const useS = m ? s : new Date().toISOString().slice(0, 10);
+        const useS = m ? s : getLocalTodayCe();
         const pm = useS.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
         if (!pm) return '2569-11-17';
         let y = parseInt(pm[1], 10);
@@ -31,7 +39,7 @@
     function beToCe(dateStr) {
         const s = String(dateStr || '').trim().slice(0, 10);
         const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-        if (!m) return new Date().toISOString().slice(0, 10);
+        if (!m) return getLocalTodayCe();
         let y = parseInt(m[1], 10);
         if (y >= 2400) y -= 543;
         return `${y}-${String(parseInt(m[2], 10)).padStart(2, '0')}-${String(parseInt(m[3], 10)).padStart(2, '0')}`;
@@ -887,22 +895,33 @@
             const savedMetaDay = feDaysMeta[beD];
             if (savedMetaDay && savedMetaDay._txSig === sig) {
                 const clonedDay = JSON.parse(JSON.stringify(savedMetaDay));
-                // Always refresh QC data from live BLEND_IN txs in case Lab updated QC in dashboard/index
+                // Re-project indexExtras & exactLedger if stripped by compactPlanningForCloud so edits never delete index.html txs!
+                if (!Array.isArray(clonedDay.indexExtras) || (clonedDay.blending && clonedDay.blending.exactLedger === undefined)) {
+                    const reProj = projectSingleDayFromTxs(beD, dayTxs, profile, savedMetaDay);
+                    if (!Array.isArray(clonedDay.indexExtras)) clonedDay.indexExtras = reProj.indexExtras || [];
+                    if (clonedDay.blending && clonedDay.blending.exactLedger === undefined && reProj.blending?.exactLedger) {
+                        clonedDay.blending.exactLedger = reProj.blending.exactLedger;
+                    }
+                }
+                // Always sync QC data from live BLEND_IN txs (including cleared fields)
                 const liveQc = {};
+                let hasBlendInTx = false;
                 dayTxs.forEach(tx => {
-                    if (String(tx.type || '').toUpperCase() === 'BLEND_IN' && tx.qcData && typeof tx.qcData === 'object') {
-                        const q = liveQc[tx.tankId] || {};
-                        ['degree', 'ph', 'acid', 'aldehyde', 'fusel', 'turbidity'].forEach(k => {
-                            if (tx.qcData[k] !== undefined && tx.qcData[k] !== null && String(tx.qcData[k]).trim() !== '') {
-                                q[k] = String(tx.qcData[k]);
-                            }
-                        });
-                        if (Object.keys(q).length) liveQc[tx.tankId] = q;
+                    if (String(tx.type || '').toUpperCase() === 'BLEND_IN') {
+                        hasBlendInTx = true;
+                        if (tx.qcData && typeof tx.qcData === 'object') {
+                            const q = liveQc[tx.tankId] || {};
+                            ['degree', 'ph', 'acid', 'aldehyde', 'fusel', 'turbidity'].forEach(k => {
+                                if (tx.qcData[k] !== undefined && tx.qcData[k] !== null && String(tx.qcData[k]).trim() !== '') {
+                                    q[k] = String(tx.qcData[k]);
+                                }
+                            });
+                            if (Object.keys(q).length) liveQc[tx.tankId] = q;
+                        }
                     }
                 });
-                if (Object.keys(liveQc).length) {
-                    if (!clonedDay.blending) clonedDay.blending = {};
-                    clonedDay.blending.qcByTank = { ...(clonedDay.blending.qcByTank || {}), ...liveQc };
+                if (hasBlendInTx && clonedDay.blending) {
+                    clonedDay.blending.qcByTank = liveQc;
                 }
                 days[beD] = clonedDay;
             } else {
@@ -927,7 +946,7 @@
 
         // If factory has zero dates yet (e.g., brand-new factory like ms-ttd), create today's empty record
         if (sortedBeDates.length === 0) {
-            const todayBe = ceToBe(new Date().toISOString().slice(0, 10));
+            const todayBe = ceToBe(getLocalTodayCe());
             days[todayBe] = projectSingleDayFromTxs(todayBe, [], profile, null);
             dayOpeningByDate[todayBe] = { ...runningBal };
             sortedBeDates.push(todayBe);
@@ -970,7 +989,9 @@
         });
         if (feMeta.holdTanks && typeof feMeta.holdTanks === 'object') {
             Object.entries(feMeta.holdTanks).forEach(([tid, hv]) => {
-                if (hv && hv.held && !holdTanks[tid]) holdTanks[tid] = { held: true, reason: hv.reason || '' };
+                // Respect explicit hold === false cleared in index.html so un-held tanks never resurrect
+                const explicitlyCleared = tc[tid] && tc[tid].hold === false;
+                if (hv && hv.held && !holdTanks[tid] && !explicitlyCleared) holdTanks[tid] = { held: true, reason: hv.reason || '' };
             });
         }
 
@@ -1722,10 +1743,12 @@
         const normDate = (typeof global.normalizeDateBE === 'function') ? global.normalizeDateBE : beToCe;
         const baseCeDate = beToCe(baselineBeDate);
 
-        // Compute existing opening BEFORE baselineBeDate per tank
+        // Compute existing opening BEFORE baselineBeDate per tank (chronologically sorted to avoid premature 0 clamp)
         const currentOpening = {};
-        allTxs.forEach(tx => {
-            if (normDate(tx.date) >= baseCeDate) return;
+        const sortedPrior = [...allTxs]
+            .filter(tx => tx && normDate(tx.date) < baseCeDate)
+            .sort((a, b) => normDate(a.date).localeCompare(normDate(b.date)) || ((Number(a.id) || 0) - (Number(b.id) || 0)));
+        sortedPrior.forEach(tx => {
             const tid = tx.tankId;
             if (!tid) return;
             const v = parseFloat(tx.volume) || 0;
@@ -1878,7 +1901,7 @@
         const profile = buildFactoryProfile(base, []);
         const daysObj = (legacyState && legacyState.days && typeof legacyState.days === 'object') ? legacyState.days : {};
         const sortedDates = Object.keys(daysObj).sort();
-        const firstDate = sortedDates[0] || legacyState.activeDate || ceToBe(new Date().toISOString().slice(0, 10));
+        const firstDate = sortedDates[0] || legacyState.activeDate || ceToBe(getLocalTodayCe());
 
         // 1) Convert openingBalances into INITIAL_IN baseline
         let working = base;
