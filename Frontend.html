@@ -7392,7 +7392,7 @@
               </div>
             `;
           }
-          if (t.building === 'b111') {
+          if (isFinishedStorageTankFe(t)) {
             const lh = (appState.tankLotHistory && appState.tankLotHistory[t.id]) || null;
             if (lh) {
               const mList = getMolassesSuppliersList(lh);
@@ -9943,6 +9943,7 @@
     }
 
     function updateDistillationTargetRow(idx, field, val, el) {
+      if (isFrontendReadOnly()) return;
       const day = appState.days[appState.activeDate];
       day.distillation.targetTanks = normalizeDistillationTargets(day.distillation);
       const row = day.distillation.targetTanks[idx];
@@ -10051,6 +10052,7 @@
     }
 
     function updateTransfer70Row(idx, field, val, el) {
+      if (isFrontendReadOnly()) return;
       const day = appState.days[appState.activeDate];
       const row = day.transfers70[idx];
       if (!row) return;
@@ -10155,9 +10157,19 @@
       if (isFrontendReadOnly()) { showToast('โหมดดูอย่างเดียว', 'บัญชีผู้จัดการมีสิทธิ์ดูข้อมูลอย่างเดียว', 'info'); return; }
       const day = appState.days[appState.activeDate];
       const invalidSapIssues = collectInvalidSapDocsForDay(day);
+      const b = day?.blending || {};
+      const hasSrc70 = Array.isArray(b.sourceTanks70) && b.sourceTanks70.some(s => s && s.tankId && (Number(s.amount) > 0 || Number(b.total70UsedLiters) > 0));
+      const hasRecv40 = Array.isArray(b.receivingTanks40) && b.receivingTanks40.length > 0 && (Number(b.batchCount) > 0 || Number(b.customTotal40Liters) > 0);
+      const incompleteBlend = (hasSrc70 && !hasRecv40) || (!hasSrc70 && hasRecv40);
       saveAppState({ immediate: true });
       renderCurrentView();
-      if (invalidSapIssues.length > 0) {
+      if (incompleteBlend) {
+        showToast(
+          'ข้อมูลการปรุงยังไม่ครบ 2 ฝั่ง (ยังไม่ลงบัญชี Stock Control)',
+          hasRecv40 ? 'กรุณาระบุถังต้นทาง 70° (ขั้นที่ 3.6) เพื่อให้ตัด/รับสต็อกครบถ้วน' : 'กรุณาระบุถังรับสุราหลังปรุง (ขั้นที่ 3.3) และจำนวนถังปรุง',
+          'warning'
+        );
+      } else if (invalidSapIssues.length > 0) {
         showToast(
           `บันทึกแล้ว แต่พบเลขเอกสาร SAP ไม่ครบ 10 หลัก (${invalidSapIssues.length} ช่อง)`,
           invalidSapIssues.slice(0, 3).join(' · ') + (invalidSapIssues.length > 3 ? ` และอีก ${invalidSapIssues.length - 3} ช่อง` : ''),
@@ -10382,7 +10394,7 @@
     function renderAttachment1Replica(recon) {
       const day = recon.day;
       const bp = recon.blendingPlan;
-      const b111List = MASTER_TANKS.filter((t) => t.building === 'b111').map((t) => recon.tankRows[t.id]);
+      const b111List = MASTER_TANKS.filter((t) => isFinishedStorageTankFe(t)).map((t) => recon.tankRows[t.id]).filter(Boolean);
       const prepIds = getPrepTankIds();
       const emptyP = { opening: 0, colF: 0, colG: 0, colH: 0, ending: 0 };
       const p1 = recon.tankRows[prepIds.p1] || emptyP;
@@ -10775,8 +10787,8 @@
                     <th class="text-center">ถังจ่าย อ.111</th>
                     <th class="text-center">รหัสสาย (Lot)</th>
                     <th class="text-center">ส่งไป ถังเตรียม 1 (L)</th>
-                    <th class="text-center">ส่งไป ถังเตรียม 2 (L)</th>
-                    <th class="text-center">เลขคำสั่ง SAP (เตรียม 1 / เตรียม 2)</th>
+                    ${prepIds.hasPrep2 ? '<th class="text-center">ส่งไป ถังเตรียม 2 (L)</th>' : ''}
+                    <th class="text-center">เลขคำสั่ง SAP ${prepIds.hasPrep2 ? '(เตรียม 1 / เตรียม 2)' : '(เตรียม 1)'}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -10785,8 +10797,8 @@
                       <td class="font-bold text-center">${escHtml(dp.tankId.split('/')[0])} (${escHtml(dp.tankId)})</td>
                       <td class="text-center font-bold">${escHtml(dp.lineCode)}</td>
                       <td class="text-right tabular-nums font-bold text-blue-900">${escHtml(dp.lineCode)} – ${fmtNum(dp.toPrep1)}</td>
-                      <td class="text-right tabular-nums font-bold text-indigo-900">${fmtNum(dp.toPrep2)}</td>
-                      <td class="text-[11px] text-rose-800">${escHtml(dp.sapOrder1 || '-')} / ${escHtml(dp.sapOrder2 || '-')}</td>
+                      ${prepIds.hasPrep2 ? `<td class="text-right tabular-nums font-bold text-indigo-900">${fmtNum(dp.toPrep2)}</td>` : ''}
+                      <td class="text-[11px] text-rose-800">${escHtml(dp.sapOrder1 || '-')}${prepIds.hasPrep2 ? ` / ${escHtml(dp.sapOrder2 || '-')}` : ''}</td>
                     </tr>
                   `).join('')}
                   <tr class="bg-blue-50 font-bold">
@@ -11809,7 +11821,6 @@
       ]);
 
       b113Rows.forEach(pushTankRow);
-      otherBuildingRows.forEach(pushTankRow);
       totalRows.push(aoa.length);
       aoa.push([
         'รวมอาคาร 113 (ถังรอบรรจุ)', '', '',
@@ -11822,6 +11833,22 @@
         Number(recon.summary113.ending.toFixed(3)),
         'กระทบยอด อ.113'
       ]);
+      if (otherBuildingRows.length > 0) {
+        otherBuildingRows.forEach(pushTankRow);
+        const sumOther = (k) => otherBuildingRows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
+        totalRows.push(aoa.length);
+        aoa.push([
+          'รวมอาคารเพิ่มเติมอื่นๆ', '', '',
+          Number(sumOther('opening').toFixed(3)),
+          Number(sumOther('colE').toFixed(3)),
+          Number(sumOther('colF').toFixed(3)),
+          Number(sumOther('colG').toFixed(3)),
+          Number(sumOther('colH').toFixed(3)),
+          Number(sumOther('colI').toFixed(3)),
+          Number(sumOther('ending').toFixed(3)),
+          'อาคารเพิ่มเติม'
+        ]);
+      }
 
       totalRows.push(aoa.length);
       aoa.push([
@@ -12790,14 +12817,14 @@
       `;
     }
 
-    function handleTraceNativeDatePick(ceIsoVal) {
+    async function handleTraceNativeDatePick(ceIsoVal) {
       if (!ceIsoVal) return;
       const beDateKey = ceIsoToBeDate(ceIsoVal);
       if (!appState.traceFilter) appState.traceFilter = { date: beDateKey, bottleTime: '14:30', prepLine: 'all', query: '' };
       appState.traceFilter.date = beDateKey;
-      if (appState.days[beDateKey]) {
-        appState.activeDate = beDateKey;
-        populateDateSelectors();
+      if (appState.days[beDateKey] && appState.activeDate !== beDateKey) {
+        await switchWorkingDate(beDateKey);
+        return;
       }
       renderCurrentView();
     }
@@ -12815,7 +12842,7 @@
 
     function openEditLotHistoryModal() {
       if (isFrontendReadOnly()) return;
-      const b111Tanks = MASTER_TANKS.filter((t) => t.building === 'b111');
+      const b111Tanks = MASTER_TANKS.filter((t) => isFinishedStorageTankFe(t));
       const curTank = b111Tanks[0]?.id || '';
       const info = (appState.tankLotHistory && appState.tankLotHistory[curTank]) || {};
       const suppliers = Array.isArray(appState.molassesSuppliers) && appState.molassesSuppliers.length
@@ -12823,13 +12850,13 @@
         : DEFAULT_MOLASSES_SUPPLIERS;
 
       Swal.fire({
-        title: 'บันทึก/แก้ไขข้อมูลต้นทาง Lot ของถังเก็บบ่ม 40° (อ.111)',
+        title: 'บันทึก/แก้ไขข้อมูลต้นทาง Lot ของถังเก็บบ่มสุราสำเร็จรูป',
         html: `
           <div class="text-left space-y-3 mt-2 text-xs">
             <div>
-              <label class="block font-bold text-[#1B3B2B] mb-1">เลือกถังเก็บบ่ม 40° (อาคาร 111)</label>
+              <label class="block font-bold text-[#1B3B2B] mb-1">เลือกถังเก็บบ่มสุราสำเร็จรูป</label>
               <select id="lot-hist-tank" class="field-input text-xs font-bold" onchange="populateLotHistoryModalFields(this.value)">
-                ${b111Tanks.map((t) => `<option value="${t.id}" ${t.id === curTank ? 'selected' : ''}>${t.id}</option>`).join('')}
+                ${b111Tanks.map((t) => `<option value="${escHtml(t.id)}" ${t.id === curTank ? 'selected' : ''}>${escHtml(t.id)}</option>`).join('')}
               </select>
             </div>
             <div>

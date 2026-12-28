@@ -4212,7 +4212,7 @@ function syncAllDegreeAndBuildingUI() {
         function getQCHtml(prefix, qcData, isHigh) {
             let stds = getQCStandards(isHigh);
             return `
-                <div class="grid grid-cols-6 gap-2 mt-2 pt-2 border-t border-slate-200">
+                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 mt-2 pt-2 border-t border-slate-200">
                     <div><label class="block text-[9px] font-bold text-slate-500 uppercase">Deg (${stds.degree.min}-${stds.degree.max})</label><input type="number" step="0.01" id="${prefix}_deg" class="w-full p-1.5 border rounded text-xs" value="${qcData?.degree||''}"></div>
                     <div><label class="block text-[9px] font-bold text-slate-500 uppercase">pH (${stds.ph.min}-${stds.ph.max})</label><input type="number" step="0.01" id="${prefix}_ph" class="w-full p-1.5 border rounded text-xs" value="${qcData?.ph||''}"></div>
                     <div><label class="block text-[9px] font-bold text-slate-500 uppercase">Acid (&le; ${stds.acid.max})</label><input type="number" step="0.0001" id="${prefix}_acid" class="w-full p-1.5 border rounded text-xs" value="${qcData?.acid||''}"></div>
@@ -4249,7 +4249,7 @@ function syncAllDegreeAndBuildingUI() {
                 container.innerHTML += `
                     <div class="bg-white p-3 rounded-lg border border-slate-200 shadow-sm relative group">
                         <div class="absolute -left-3 top-3 bg-indigo-600 text-white w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shadow">${idx+1}</div>
-                        <div class="grid grid-cols-5 gap-3 ml-2">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 ml-2">
                             <div class="col-span-1">
                                 <label class="block text-[10px] font-bold text-slate-500 uppercase">ชนิด/ดีกรี</label>
                                 <select onchange="window.msLayerData[${idx}].targetDegree=this.value; drawMsLayers();" class="w-full p-1.5 border rounded text-sm font-bold text-indigo-700 bg-slate-50 outline-none focus:ring-1 focus:ring-indigo-500">
@@ -4388,7 +4388,7 @@ function manageTankSettings() {
                             <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Select Tank</label>
                             <select id="mTank" class="w-full p-2 border border-slate-300 rounded mb-3 text-sm bg-white font-medium" onchange="loadTankStatus()">${tankOptions}</select>
                             
-                            <div class="flex gap-4 mb-3">
+                            <div class="flex flex-wrap gap-4 mb-3">
                                 <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="tankStatus" value="normal" class="w-4 h-4"><span class="text-sm font-bold text-slate-700">ปกติ (Normal)</span></label>
                                 <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="tankStatus" value="repair" class="w-4 h-4 text-red-600"><span class="text-sm font-bold text-red-700">ปรับปรุง (Maintenance)</span></label>
                                 <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="tankStatus" value="bonded" class="w-4 h-4 text-purple-600"><span class="text-sm font-bold text-purple-700">สินค้าทัณฑ์บน (Bonded)</span></label>
@@ -5334,13 +5334,14 @@ return matchTank && matchType && matchDegree && matchDate && matchNote;
             let tankOpts = '<option value="" disabled selected>เลือกถัง...</option>';
             const selectedBuilding = document.getElementById('tBuilding').value;
             
+            const escOpt = typeof window.escapeHtml === 'function' ? window.escapeHtml : (s => String(s ?? ''));
             TANK_DEFINITIONS.filter(t => {
                 if (mode === 'BLEND') return !isRawGroup(t.type || BUILDINGS[t.b]?.type || 'High');
                 return t.b === selectedBuilding;
             }).forEach(t => {
                 if(tankConfig[t.id]?.status !== 'bonded' && tankConfig[t.id]?.status !== 'repair') {
                     let curVol = tankStates[t.id] ? tankStates[t.id].currentVolume : 0;
-                    tankOpts += `<option value="${t.id}">${t.id} (${curVol.toLocaleString()} L)</option>`;
+                    tankOpts += `<option value="${escOpt(t.id)}">${escOpt(t.id)} (${curVol.toLocaleString()} L)</option>`;
                 }
             });
 
@@ -5349,7 +5350,7 @@ return matchTank && matchType && matchDegree && matchDate && matchNote;
                 if(mode === 'BLEND') {
                     const stds = getQCStandards(false); // 40 degree
                     qcInputs = `
-                        <div class="grid grid-cols-6 gap-2 mt-2 pt-2 border-t border-fuchsia-200">
+                        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 mt-2 pt-2 border-t border-fuchsia-200">
                             <div><label class="block text-[8px] font-bold text-fuchsia-700 uppercase">Deg</label><input type="number" step="0.01" id="qc_${row.id}_deg" class="w-full p-1 border border-fuchsia-200 rounded text-xs"></div>
                             <div><label class="block text-[8px] font-bold text-fuchsia-700 uppercase">pH</label><input type="number" step="0.01" id="qc_${row.id}_ph" class="w-full p-1 border border-fuchsia-200 rounded text-xs"></div>
                             <div><label class="block text-[8px] font-bold text-fuchsia-700 uppercase">Acid</label><input type="number" step="0.0001" id="qc_${row.id}_acid" class="w-full p-1 border border-fuchsia-200 rounded text-xs"></div>
@@ -7147,7 +7148,8 @@ function renderStockLayout() {
                     const isBonded = tankConfig[tank.id]?.status === 'bonded';
                     const tState = simMap[tank.id];
                     const layers = (tState && Array.isArray(tState.layers)) ? tState.layers.filter(l => (parseFloat(l.volume) || 0) > 0.01) : [];
-                    const oldestDate = layers.length && layers[0].date ? new Date(layers[0].date) : null;
+                    const oldestDateStr = layers.length && layers[0].date ? (window.normalizeDateBE ? window.normalizeDateBE(layers[0].date) : layers[0].date) : null;
+                    const oldestDate = oldestDateStr ? new Date(oldestDateStr) : null;
                     const ageDays = oldestDate && !isNaN(oldestDate.getTime()) ? Math.max(0, Math.floor((refDateObj - oldestDate) / 86400000)) : null;
 
                     const grpTank = resolveTankGroupMeta(tank);
@@ -7243,20 +7245,6 @@ function renderStockLayout() {
 
         // --- EXPORT PDF ---
 function exportHistoryPDF() {
-    if (!window.jspdf) { Swal.fire('Error', 'PDF Library not loaded. Please check internet connection.', 'error'); return; }
-    const { jsPDF } = window.jspdf; 
-    const doc = new jsPDF();
-
-    // --- 1. นำเข้าและจดทะเบียนฟอนต์ภาษาไทย ---
-    if (typeof fontBase64 !== 'undefined') {
-        doc.addFileToVFS("THSarabun.ttf", fontBase64);
-        doc.addFont("THSarabun.ttf", "THSarabun", "normal");
-        doc.setFont("THSarabun"); 
-    } else {
-        console.warn("ไม่พบข้อมูลฟอนต์ภาษาไทย PDF อาจแสดงผลผิดเพี้ยน");
-    }
-    // -------------------------------------
-
     const fTank = document.getElementById('filterTank').value.toLowerCase(); 
     const fNoteEl = document.getElementById('filterNote');
     const fNote = fNoteEl ? fNoteEl.value.toLowerCase().trim() : '';
@@ -7269,7 +7257,6 @@ function exportHistoryPDF() {
 
     // กรองข้อมูลทั้งหมด (ดึงมาครบทุกรายการ ไม่มีการตัดแบ่งหน้าจอ)
     let filteredData = [...transactions].sort((a,b) => b.id - a.id).filter(item => {
-        // ค้นหาเลขถังแบบตรงตัวเป๊ะ (Exact Match)
         const matchTank = fTank === '' ? true : String(item.tankId || '').toLowerCase() === fTank.trim();
         let matchNote = true;
         if (fNote) {
@@ -7280,13 +7267,11 @@ function exportHistoryPDF() {
             matchNote = !!(noteHit || batchHit || actHit || layerHit);
         }
         let matchType = true;
-        
         if(fType) { 
             if (fType === 'TRANSFER') matchType = item.type.includes('TRANSFER'); 
             else if (fType === 'BLEND') matchType = item.type.includes('BLEND'); 
             else matchType = item.type === fType; 
         }
-        
         let matchDegree = true;
         if (fDeg && window.StockMSDegreeGroups?.resolveTxDegreeKey) {
             matchDegree = window.StockMSDegreeGroups.resolveTxDegreeKey(item, TANK_DEFINITIONS, BUILDINGS, groups) === fDeg;
@@ -7296,75 +7281,78 @@ function exportHistoryPDF() {
         let matchDate = true;
         if (fStart && itemMonth !== fStart) matchDate = false;
         if (fDate && normItemDate !== (window.normalizeDateBE ? window.normalizeDateBE(fDate) : fDate)) matchDate = false;
-        
         return matchTank && matchType && matchDegree && matchDate && matchNote;
     });
 
     if (filteredData.length === 0) { Swal.fire('No Data', 'ไม่พบข้อมูลตามเงื่อนไขที่กำหนด', 'warning'); return; }
 
     let filterTexts = []; 
-    if (fTank) filterTexts.push(`Tank: ${fTank}`); 
-    if (fType) filterTexts.push(`Type: ${fType}`);
-    if (fDeg) filterTexts.push(`Degree: ${fDeg}°`);
-    if (fStart) filterTexts.push(`Month: ${fStart}`); 
-    if (fDate) filterTexts.push(`Date: ${fDate}`);
-    if (fNote) filterTexts.push(`Keyword: "${fNote}"`); 
+    if (fTank) filterTexts.push(`ถัง: ${fTank}`); 
+    if (fType) filterTexts.push(`ประเภท: ${fType}`);
+    if (fDeg) filterTexts.push(`ดีกรี: ${fDeg}°`);
+    if (fStart) filterTexts.push(`เดือน: ${fStart}`); 
+    if (fDate) filterTexts.push(`วันที่: ${fDate}`);
+    if (fNote) filterTexts.push(`คำค้น: "${fNote}"`); 
 
-    const headerTitle = "Blending Stock Control - History Log"; 
-    const headerFilter = filterTexts.length > 0 ? `Filter: ${filterTexts.join(" | ")}` : "Filter: Show All"; 
-    const printDate = `Printed: ${new Date().toLocaleString('th-TH')}`; 
+    const headerTitle = "รายงานประวัติรายการสต็อกคลังสุรา (History Log)"; 
+    const headerFilter = filterTexts.length > 0 ? `เงื่อนไข: ${filterTexts.join(" | ")}` : "เงื่อนไข: แสดงทั้งหมด"; 
+    const printDate = `พิมพ์เมื่อ: ${new Date().toLocaleString('th-TH')}`;
+    const escPdf = typeof window.escapeHtml === 'function' ? window.escapeHtml : (s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
+    const fmtVol = (v) => (parseFloat(v) || 0).toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
-    // นำข้อมูลทั้งหมดที่กรองแล้วมาสร้างเป็นแถวในตาราง PDF
+    // ใช้หน้า Print-to-PDF ภาษาไทยที่คมชัด 100% เมื่อไม่มี embedded Thai TTF สำหรับ jsPDF
+    if (typeof fontBase64 === 'undefined') {
+        const rowsHtml = filteredData.map((tx, idx) => {
+            let typeLabel = tx.type;
+            if (tx.type === 'IN' || tx.type === 'INITIAL_IN') typeLabel = 'รับเข้า (IN)';
+            else if (tx.type === 'OUT') typeLabel = 'จ่ายออก (OUT)';
+            else if (tx.type.includes('TRANSFER')) typeLabel = 'โอนย้าย';
+            else if (tx.type.includes('BLEND')) typeLabel = 'ปรุงสุรา';
+            const cleanNote = tx.notes ? String(tx.notes).replace(/<[^>]*>/gm, '') : '-';
+            const snapVal = (tx.balanceSnapshot !== undefined && tx.balanceSnapshot !== null) ? fmtVol(tx.balanceSnapshot) : '-';
+            return `<tr><td class="c">${idx + 1}</td><td class="c">${escPdf(tx.date || '-')}</td><td class="c">${escPdf(typeLabel)}</td><td class="c b">${escPdf(tx.tankId || '-')}</td><td class="c">${escPdf(tx.batch || '-')}</td><td class="r b">${fmtVol(tx.volume)}</td><td class="r">${snapVal}</td><td>${escPdf(cleanNote)}</td></tr>`;
+        }).join('');
+        const win = window.open('', '_blank', 'width=1024,height=768');
+        if (!win) { Swal.fire('ถูกบล็อก Popup', 'กรุณาอนุญาต Pop-up เพื่อพิมพ์/บันทึกเป็น PDF ภาษาไทย', 'warning'); return; }
+        win.document.open();
+        win.document.write(`<!DOCTYPE html><html lang="th"><head><meta charset="UTF-8"><title>${escPdf(headerTitle)}</title><link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet"><style>body{font-family:'Sarabun',sans-serif;color:#0f172a;margin:18px;font-size:12px}h1{font-size:18px;margin:0 0 4px}.meta{color:#475569;font-size:11px;margin-bottom:12px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #cbd5e1;padding:5px 6px;vertical-align:top}th{background:#1e293b;color:#fff;font-weight:700}.c{text-align:center}.r{text-align:right;font-variant-numeric:tabular-nums}.b{font-weight:700}tr:nth-child(even){background:#f8fafc}@media print{@page{size:A4 landscape;margin:10mm}body{margin:0}}</style></head><body><h1>${escPdf(headerTitle)}</h1><div class="meta">${escPdf(headerFilter)} &nbsp;|&nbsp; ${escPdf(printDate)} &nbsp;|&nbsp; รวม ${filteredData.length.toLocaleString()} รายการ</div><table><thead><tr><th>#</th><th>วันที่</th><th>ประเภท</th><th>ถัง</th><th>Batch/Ref</th><th>ปริมาตร (L)</th><th>คงเหลือ (L)</th><th>หมายเหตุ</th></tr></thead><tbody>${rowsHtml}</tbody></table><script>window.onload=function(){setTimeout(function(){window.print();},350);};<\/script></body></html>`);
+        win.document.close();
+        return;
+    }
+
+    if (!window.jspdf) { Swal.fire('Error', 'PDF Library not loaded. Please check internet connection.', 'error'); return; }
+    const { jsPDF } = window.jspdf; 
+    const doc = new jsPDF();
+    doc.addFileToVFS("THSarabun.ttf", fontBase64);
+    doc.addFont("THSarabun.ttf", "THSarabun", "normal");
+    doc.setFont("THSarabun");
+
     const tableBody = filteredData.map(tx => {
         let typeLabel = tx.type; 
         if(tx.type === 'IN' || tx.type === 'INITIAL_IN') typeLabel = 'IN (Receive)'; 
         else if(tx.type === 'OUT') typeLabel = 'OUT (Pay)'; 
         else if(tx.type.includes('TRANSFER')) typeLabel = 'TRANSFER'; 
         else if(tx.type.includes('BLEND')) typeLabel = 'BLEND';
-        
         let cleanNote = tx.notes ? tx.notes.replace(new RegExp("<[^>]*>", "gm"), "") : '-';
-        const fmtVol = (v) => (parseFloat(v) || 0).toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
         const snapVal = (tx.balanceSnapshot !== undefined && tx.balanceSnapshot !== null) ? fmtVol(tx.balanceSnapshot) : '-';
         return [ tx.date, typeLabel, tx.tankId, tx.batch || '-', fmtVol(tx.volume), snapVal, cleanNote ];
     });
 
-    doc.setFontSize(16); 
-    doc.text(headerTitle, 14, 15); 
-    doc.setFontSize(12); 
-    doc.setTextColor(100);
-    doc.text(headerFilter, 14, 22); 
-    doc.text(printDate, 14, 28);
-
+    doc.setFontSize(16); doc.text(headerTitle, 14, 15); 
+    doc.setFontSize(12); doc.setTextColor(100);
+    doc.text(headerFilter, 14, 22); doc.text(printDate, 14, 28);
     doc.autoTable({
-        startY: 34, 
-        head: [['Date', 'Type', 'Tank ID', 'Batch/Ref', 'Volume (L)', 'Balance (L)', 'Remark']], 
-        body: tableBody, 
-        theme: 'grid',
-        styles: { 
-            font: 'THSarabun', 
-            fontSize: 10, 
-            cellPadding: 2 
-        },
-        headStyles: { 
-            fillColor: [30, 41, 59], 
-            textColor: 255, 
-            fontStyle: 'bold',
-            font: 'THSarabun' 
-        },
-        columnStyles: { 
-            4: { halign: 'right', fontStyle: 'bold' }, 
-            5: { halign: 'right' }, 
-            6: { cellWidth: 45 } 
-        }, 
-        didDrawPage: function (data) { 
-            var str = "Page " + doc.internal.getNumberOfPages(); 
-            doc.setFontSize(9); 
-            var pageSize = doc.internal.pageSize; 
-            var pageHeight = pageSize.height ? pageSize.height : pageSize.getHeight(); 
-            doc.text(str, data.settings.margin.left, pageHeight - 10); 
+        startY: 34, head: [['Date', 'Type', 'Tank ID', 'Batch/Ref', 'Volume (L)', 'Balance (L)', 'Remark']], body: tableBody, theme: 'grid',
+        styles: { font: 'THSarabun', fontSize: 10, cellPadding: 2 },
+        headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold', font: 'THSarabun' },
+        columnStyles: { 4: { halign: 'right', fontStyle: 'bold' }, 5: { halign: 'right' }, 6: { cellWidth: 45 } },
+        didDrawPage: function (data) {
+            var str = "Page " + doc.internal.getNumberOfPages();
+            doc.setFontSize(9);
+            var pageHeight = doc.internal.pageSize.height ? doc.internal.pageSize.height : doc.internal.pageSize.getHeight();
+            doc.text(str, data.settings.margin.left, pageHeight - 10);
         }
     });
-    
     doc.save(`History_Log_${new Date().toISOString().split('T')[0]}.pdf`);
 }
         // --- AUDIT TRAIL LOGIC (CLASSIC BATCH + INTERACTIVE TANK PROCESS & TIMELINE NETWORK) ---
@@ -8502,7 +8490,8 @@ function exportHistoryPDF() {
                         const lVol = Number(l.volume) || 0;
                         const lH = Math.max(scale >= 10 ? 3 : 1.5, (lVol / effMaxCap) * scaledPlotH);
                         const style = getDegStyle(l.targetDegree, tType);
-                        const ageDays = l.date ? Math.max(0, Math.floor((Date.now() - new Date(l.date).getTime()) / 86400000)) : 0;
+                        const normLDate = l.date ? (window.normalizeDateBE ? window.normalizeDateBE(l.date) : l.date) : null;
+                        const ageDays = normLDate ? Math.max(0, Math.floor((Date.now() - new Date(normLDate).getTime()) / 86400000)) : 0;
                         const showFullTxt = lH >= 28;
                         const showCompactTxt = !showFullTxt && lH >= 15;
                         const txId = l.originalTxId ? Number(l.originalTxId) : 0;

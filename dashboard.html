@@ -4181,7 +4181,12 @@ Batch: ${l.batch || '-'}
             }
             canvas.style.display = 'block';
 
-            if (subEl) subEl.innerHTML = `มาตรฐานควบคุม: ${std.min !== null ? `LSL Min ≥ <b>${std.min}</b>` : ''} ${std.max !== null ? `| USL Max ≤ <b>${std.max}</b> ${std.unit}` : ''} | ค่าเป้าหมาย: <b>${std.target}</b> ${std.unit}`;
+            const isMixedAllDegreeParam = (selectedDegree === 'all' && activeParam === 'degree');
+            if (subEl) {
+                subEl.innerHTML = isMixedAllDegreeParam
+                    ? `แสดงข้อมูลผสมทุกดีกรี (เลือกกรองดีกรีเฉพาะด้านบนเพื่อดูเส้นเกณฑ์ LSL/USL ประจำดีกรีนั้น)`
+                    : `มาตรฐานควบคุม: ${std.min !== null ? `LSL Min ≥ <b>${std.min}</b>` : ''} ${std.max !== null ? `| USL Max ≤ <b>${std.max}</b> ${std.unit}` : ''} | ค่าเป้าหมาย: <b>${std.target}</b> ${std.unit}`;
+            }
 
             const labels = validPoints.map(r => {
                 const d = dashParseLocalDate(r.date);
@@ -4203,9 +4208,9 @@ Batch: ${l.batch || '-'}
                 return (!detail || detail.status === 'OK') ? 4 : 7;
             });
 
-            const uslData = validPoints.map(() => std.max !== null ? std.max : null);
-            const lslData = validPoints.map(() => std.min !== null ? std.min : null);
-            const targetData = validPoints.map(() => std.target);
+            const uslData = validPoints.map(() => (!isMixedAllDegreeParam && std.max !== null) ? std.max : null);
+            const lslData = validPoints.map(() => (!isMixedAllDegreeParam && std.min !== null) ? std.min : null);
+            const targetData = validPoints.map(() => !isMixedAllDegreeParam ? std.target : null);
 
             const datasets = [
                 {

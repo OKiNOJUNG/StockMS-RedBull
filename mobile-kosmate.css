@@ -1313,6 +1313,10 @@ body.kosmate-force-mobile .kosmate-bottom-nav {
         margin: 0 auto;
     }
 
+    .stockms-stock-tank-card .tank-3d-wrapper {
+        height: 68px !important;
+    }
+
     .stockms-stock-tank-card .tank-3d {
         width: 44px;
         height: 62px !important;

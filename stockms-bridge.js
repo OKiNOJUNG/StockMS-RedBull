@@ -53,7 +53,9 @@
     function isBottlingTankId(id) {
         if (typeof global.isBottlingBufferTank === 'function' && global.isBottlingBufferTank(id)) return true;
         const s = String(id || '').trim();
+        const u = s.toUpperCase();
         return s.startsWith('เตรียม ') || s.includes('/113') || s.startsWith('รอบรรจุ') || s.includes('รอบรรจุ')
+            || s.includes('ถังบรรจุ') || s.includes('เตรียมบรรจุ') || u.startsWith('BT-') || u.startsWith('BT_') || u.includes('BOTTL')
             || ['2301', '2302', '2303', '2304', '2319'].some(code => s === code || s.startsWith(code));
     }
 

@@ -496,10 +496,20 @@
         });
         merged.liquor_transactions = Array.from(mergedMap.values());
 
-        // 2) Frontend day-level 3-way merge (planning_data.frontendMeta.days)
-        const baseDays = basePayload.planning_data?.frontendMeta?.days || {};
-        const localDays = localPayload.planning_data?.frontendMeta?.days || {};
+        // 2) Planning data root + Frontend metadata 3-way merge
+        const basePlan = basePayload.planning_data || {};
+        const localPlan = localPayload.planning_data || {};
         if (!merged.planning_data || typeof merged.planning_data !== 'object') merged.planning_data = {};
+        Object.keys(localPlan).forEach(pk => {
+            if (pk === 'frontendMeta' || pk === 'chunkManifest') return;
+            if (JSON.stringify(basePlan[pk] ?? null) !== JSON.stringify(localPlan[pk] ?? null)) {
+                merged.planning_data[pk] = JSON.parse(JSON.stringify(localPlan[pk]));
+            }
+        });
+        const baseFe = basePlan.frontendMeta || {};
+        const localFe = localPlan.frontendMeta || {};
+        const baseDays = baseFe.days || {};
+        const localDays = localFe.days || {};
         if (!merged.planning_data.frontendMeta || typeof merged.planning_data.frontendMeta !== 'object') {
             merged.planning_data.frontendMeta = { version: 1, days: {} };
         }
@@ -513,9 +523,11 @@
             }
         });
         merged.planning_data.frontendMeta.days = mergedDays;
-        if (localPayload.planning_data?.frontendMeta?.activeDate !== basePayload.planning_data?.frontendMeta?.activeDate) {
-            merged.planning_data.frontendMeta.activeDate = localPayload.planning_data?.frontendMeta?.activeDate || null;
-        }
+        ['activeDate', 'holdTanks', 'molassesSuppliers', 'tankLotHistory', 'pctLiquorConfig', 'tankConfigs'].forEach(fk => {
+            if (JSON.stringify(baseFe[fk] ?? null) !== JSON.stringify(localFe[fk] ?? null)) {
+                merged.planning_data.frontendMeta[fk] = localFe[fk] === undefined ? null : JSON.parse(JSON.stringify(localFe[fk]));
+            }
+        });
 
         // 3) Tank-config key-level 3-way merge
         const baseTc = basePayload.tank_config || {};
@@ -5173,6 +5185,7 @@
             const owner = localStorage.getItem(WORKING_OWNER_KEY);
             if (owner && owner !== factoryId) return;
         } catch (e) { }
+        const prevBaseBeforeEdit = pendingDiffBeforeMap[factoryId] || clonePayloadSnapshot(readTenantLocalPayload(factoryId));
         const payload = readWorkingPayload(factoryId);
         payload.initialized = true; // Any active save implies initialized factory workspace
         payload.updatedAt = new Date().toISOString();
@@ -5186,7 +5199,7 @@
         if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
         cloudSyncTimer = setTimeout(() => {
             cloudSyncTimer = null;
-            saveFactoryToCloudNow(factoryId, readTenantLocalPayload(factoryId));
+            saveFactoryToCloudNow(factoryId, readTenantLocalPayload(factoryId), { baseBeforeEdit: prevBaseBeforeEdit });
             refreshMobileShellData();
         }, 120);
     }
@@ -5557,12 +5570,33 @@
         }
         const fUser = document.getElementById('adminLogFilterUser')?.value || 'ALL';
         const allLogs = readLocalAuditLogs();
-        const matches = allLogs.filter(l => {
+        const matchMap = new Map();
+        allLogs.forEach(l => {
             const ts = String(l.timestamp || '');
-            if (!ts.startsWith(prefix)) return false;
-            if (fUser !== 'ALL' && l.actor !== fUser && l.target !== fUser) return false;
-            return true;
+            if (!ts.startsWith(prefix)) return;
+            if (fUser !== 'ALL' && l.actor !== fUser && l.target !== fUser) return;
+            matchMap.set(l.id, l);
         });
+        // Also query Firestore directly so logs older than the 160-item local cache are included!
+        if (fbDb && fbAuth?.currentUser) {
+            try {
+                const qSnap = await withCloudTimeout(
+                    fbDb.collection('auditLogs')
+                        .where('timestamp', '>=', prefix)
+                        .where('timestamp', '<', `${prefix}\uf8ff`)
+                        .limit(400)
+                        .get(),
+                    10000,
+                    'timeout'
+                );
+                qSnap.forEach(doc => {
+                    const d = doc.data() || {};
+                    if (fUser !== 'ALL' && d.actor !== fUser && d.target !== fUser) return;
+                    if (!matchMap.has(doc.id)) matchMap.set(doc.id, { id: doc.id, ...d });
+                });
+            } catch (e) { console.warn('Cloud audit query fallback:', e?.code || e?.message); }
+        }
+        const matches = Array.from(matchMap.values());
 
         if (!matches.length) {
             if (!skipConfirm && typeof Swal !== 'undefined') {
@@ -5779,6 +5813,10 @@
             const txCard = txForm?.closest?.('.glass-card, section, div.rounded-2xl, div.rounded-3xl');
             if (txCard) txCard.classList.toggle('hidden', ro);
         }
+        // Enforce DOM disabled state on form/QC inputs in read-only mode to block keyboard Tab edits
+        document.querySelectorAll('#view-form input, #view-form select, #view-form textarea, #qcSettingsCardsContainer input, #qcSettingsCardsContainer select').forEach(el => {
+            el.disabled = ro;
+        });
         // On Frontend.html, hide write-focused navigation tabs (setup) and add read-only notice inside form view
         if (isFrontendPage()) {
             document.querySelectorAll('[data-view="setup"]').forEach(el => {
@@ -9457,9 +9495,11 @@
             const presenceHtml = isOn
                 ? `<span class="stockms-online-pill"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> ออนไลน์</span>`
                 : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">${pRec.lastSeenAt ? `ออฟไลน์ (${escapeHtml(pRec.lastSeenAt.slice(11, 16))})` : 'ออฟไลน์'}</span>`;
+            const isActive = u.active !== false;
+            const safeU = escapeHtml(u.username);
             return `
-            <tr class="hover:bg-slate-50">
-                <td class="px-3.5 py-2.5 font-extrabold text-slate-800">${escapeHtml(u.username)}</td>
+            <tr class="hover:bg-slate-50 ${!isActive ? 'opacity-60 bg-rose-50/40' : ''}">
+                <td class="px-3.5 py-2.5 font-extrabold text-slate-800">${safeU}${!isActive ? ' <span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9px] font-bold">ระงับ</span>' : ''}</td>
                 <td class="px-3.5 py-2.5 font-semibold">${escapeHtml(u.displayName || u.username)}</td>
                 <td class="px-3.5 py-2.5">
                     <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${u.role === 'admin' ? 'bg-slate-800 text-white' : (u.role === 'manager' ? 'bg-purple-100 text-purple-800 border border-purple-200' : 'bg-blue-100 text-blue-700')}">${u.role === 'manager' ? 'manager (ดูอย่างเดียว)' : escapeHtml(u.role)}</span>
@@ -9468,18 +9508,61 @@
                 <td class="px-3.5 py-2.5 text-[11px] text-slate-400">${u.updatedAt ? escapeHtml(u.updatedAt.slice(0, 16).replace('T', ' ')) : '-'}</td>
                 <td class="px-3.5 py-2.5 text-center">
                     <div class="flex items-center justify-center gap-1.5 flex-wrap">
-                        <button type="button" onclick="window.StockMSUI.openAdminEditUser('${escapeHtml(u.username)}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px]">
+                        <button type="button" onclick="window.StockMSUI.openAdminEditUser('${safeU}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px]">
                             <i class="fas fa-user-edit mr-1"></i> แก้ไขข้อมูล
                         </button>
-                        <button type="button" onclick="window.StockMSUI.promptAdminResetPwd('${escapeHtml(u.username)}')" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-bold text-[11px]">
+                        <button type="button" onclick="window.StockMSUI.promptAdminResetPwd('${safeU}')" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-bold text-[11px]">
                             <i class="fas fa-key mr-1"></i> ตั้งรหัสผ่านใหม่
                         </button>
-                        ${u.role === 'factory' ? `<button type="button" onclick="window.StockMSAuth.switchAdminFactory('${escapeHtml(u.username)}'); window.StockMSUI.closeModal('adminUserManagerModal');" class="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold text-[11px]">ดูคลังนี้</button>` : ''}
+                        ${u.username !== 'admin' ? `<button type="button" onclick="window.StockMSUI.toggleAdminUserActive('${safeU}', ${!isActive})" class="px-2.5 py-1 rounded-lg ${isActive ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'} border font-bold text-[11px]">${isActive ? 'ระงับ' : 'เปิดใช้'}</button>` : ''}
+                        ${u.role === 'factory' ? `<button type="button" onclick="window.StockMSAuth.switchAdminFactory('${safeU}'); window.StockMSUI.closeModal('adminUserManagerModal');" class="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold text-[11px]">ดูคลังนี้</button>` : ''}
                     </div>
                 </td>
             </tr>
         `;
         }).join('');
+    }
+
+    async function toggleAdminUserActive(usernameRaw, nextActive) {
+        const session = getSession();
+        if (!session || session.role !== 'admin') return;
+        const username = parseUsername(usernameRaw);
+        if (!username || username === 'admin') return;
+        const actionTxt = nextActive ? 'เปิดใช้งาน' : 'ระงับการใช้งาน';
+        if (typeof Swal !== 'undefined') {
+            const conf = await Swal.fire({
+                title: `${actionTxt}บัญชี ${username}?`,
+                text: nextActive ? 'บัญชีนี้จะสามารถเข้าสู่ระบบได้อีกครั้ง' : 'บัญชีนี้จะถูกบล็อกไม่ให้เข้าสู่ระบบหรือเข้าถึงข้อมูลในฐานข้อมูลกลางทันที',
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonColor: nextActive ? '#059669' : '#dc2626',
+                confirmButtonText: `ยืนยัน${actionTxt}`,
+                cancelButtonText: 'ยกเลิก'
+            });
+            if (!conf.isConfirmed) return;
+        }
+        const nowIso = new Date().toISOString();
+        try {
+            if (fbDb && fbAuth?.currentUser) {
+                await fbDb.collection('users').doc(username).update({ active: Boolean(nextActive), updatedAt: nowIso });
+            }
+            const reg = getLocalUsersRegistry();
+            if (reg[username]) {
+                reg[username].active = Boolean(nextActive);
+                reg[username].updatedAt = nowIso;
+                saveLocalUsersRegistry(reg);
+            }
+            await writeAuditLog(nextActive ? 'ADMIN_ACTIVATE_USER' : 'ADMIN_DEACTIVATE_USER', username, {
+                category: 'auth',
+                actionLabel: `Admin ${actionTxt}บัญชี`,
+                summaryText: `${actionTxt}บัญชี ${username}`,
+                canRollback: false
+            });
+            await renderAdminUsersTable();
+            if (typeof Swal !== 'undefined') Swal.fire('สำเร็จ', `${actionTxt}บัญชี ${username} เรียบร้อยแล้ว`, 'success');
+        } catch (err) {
+            if (typeof Swal !== 'undefined') Swal.fire('เกิดข้อผิดพลาด', sanitizeCloudErrorMessage(err), 'error');
+        }
     }
 
     async function openAdminEditUser(username) {
@@ -12467,6 +12550,7 @@
         clearAuditLogsByPeriod,
         setMobileTankFilter,
         promptAdminResetPwd,
+        toggleAdminUserActive,
         switchMobileTab,
         openTransactionEntry,
         triggerDailyReportAction,
